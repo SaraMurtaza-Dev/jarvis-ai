@@ -17,6 +17,10 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+_SESSION_REGISTRY_LOCK = threading.Lock()
+_ISSUED_SESSION_IDS: set[str] = set()
+
+
 class EmergencyStopController:
     """Session-scoped, permanently latchable emergency stop mechanism."""
 
@@ -43,6 +47,8 @@ class EmergencyStopController:
         self._event = threading.Event()
         self._reason: str | None = None
         self._triggered_at: datetime | None = None
+        with _SESSION_REGISTRY_LOCK:
+            _ISSUED_SESSION_IDS.add(cleaned_session)
 
     @property
     def session_id(self) -> str:
@@ -99,9 +105,17 @@ class EmergencyStopController:
         session_id: str | None = None,
         clock: Callable[[], datetime] = _utc_now,
     ) -> EmergencyStopController:
-        """Create a fresh, unlatched controller only when explicitly authorized."""
+        """Create a fresh, unlatched controller only when explicitly authorized and session_id is unused."""
         if not explicit_authorization:
             raise PermissionError(
                 "Starting a new session after emergency stop requires explicit_authorization=True."
             )
+        if session_id is not None:
+            cleaned = session_id.strip()
+            with _SESSION_REGISTRY_LOCK:
+                if cleaned in _ISSUED_SESSION_IDS:
+                    raise ValueError(
+                        f"session_id '{cleaned}' has already been used; "
+                        "session-ID reuse is prohibited."
+                    )
         return cls(session_id=session_id, authorized_by=authorized_by, clock=clock)

@@ -60,8 +60,18 @@ from jarvis.schemas import (
 MAX_WAIT_SECONDS = 10.0
 
 
+_LEDGER_REGISTRY_LOCK = threading.Lock()
+_SESSION_LEDGERS: dict[str, SessionApprovalLedger] = {}
+_GLOBAL_CONSUMED_APPROVALS: set[tuple[str, str]] = set()
+
+
 class SessionApprovalLedger:
-    """Thread-safe approval consumption ledger shared across executor instances in a session."""
+    """Append-only, thread-safe approval consumption ledger shared across executor instances.
+
+    Cannot be cleared or reset prematurely; also records `(proposal_id, fingerprint)`
+    in a process-wide append-only set so reusing a session ID or spawning concurrent
+    executor instances cannot bypass approval consumption.
+    """
 
     def __init__(self, session_id: str) -> None:
         self.session_id = session_id
@@ -75,28 +85,32 @@ class SessionApprovalLedger:
         """Atomically record `decision` as consumed; return False if already consumed."""
         approval_key = (decision.proposal_id, decision.proposal_fingerprint)
         full_key = decision.binding_key()
-        with self._lock:
-            if approval_key in self._consumed_approvals or full_key in self._consumed_full_bindings:
-                return False
-            self._consumed_approvals.add(approval_key)
-            self._consumed_full_bindings.add(full_key)
-            return True
+        with _LEDGER_REGISTRY_LOCK:
+            with self._lock:
+                if (
+                    approval_key in self._consumed_approvals
+                    or full_key in self._consumed_full_bindings
+                    or approval_key in _GLOBAL_CONSUMED_APPROVALS
+                ):
+                    return False
+                self._consumed_approvals.add(approval_key)
+                self._consumed_full_bindings.add(full_key)
+                _GLOBAL_CONSUMED_APPROVALS.add(approval_key)
+                return True
 
     def invalidate(self, decision: ApprovalDecision) -> None:
-        """Idempotently mark `decision` as consumed/invalidated across the session."""
+        """Idempotently mark `decision` as permanently consumed/invalidated."""
         approval_key = (decision.proposal_id, decision.proposal_fingerprint)
         full_key = decision.binding_key()
-        with self._lock:
-            self._consumed_approvals.add(approval_key)
-            self._consumed_full_bindings.add(full_key)
-
-
-_LEDGER_REGISTRY_LOCK = threading.Lock()
-_SESSION_LEDGERS: dict[str, SessionApprovalLedger] = {}
+        with _LEDGER_REGISTRY_LOCK:
+            with self._lock:
+                self._consumed_approvals.add(approval_key)
+                self._consumed_full_bindings.add(full_key)
+                _GLOBAL_CONSUMED_APPROVALS.add(approval_key)
 
 
 def get_session_approval_ledger(session_id: str) -> SessionApprovalLedger:
-    """Return the shared thread-safe `SessionApprovalLedger` for `session_id`."""
+    """Return the permanent, thread-safe `SessionApprovalLedger` for `session_id`."""
     with _LEDGER_REGISTRY_LOCK:
         ledger = _SESSION_LEDGERS.get(session_id)
         if ledger is None:

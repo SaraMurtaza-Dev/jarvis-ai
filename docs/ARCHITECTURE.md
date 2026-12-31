@@ -34,7 +34,7 @@ flowchart TD
    * **Hard Capability Lock**: `REAL_INPUT_ACTIONS_ENABLED = False` in `backend/jarvis/executor/base.py` ensures real `click` and `type_text` cannot be unlocked via `.env`, `JarvisSettings`, or agent-generated arguments; enabling them requires separate human authorization in a future milestone.
    * **Stable Target Identity**: Approvals for desktop execution bind to `TargetStateSnapshot` (`app_name`, `bundle_id`, `pid`, `window_id`, `window_title`, `screen_state_hash`). Any drift or verification error aborts fail-closed and invalidates the approval.
    * **`focus_app` Semantics**: Source state is revalidated pre-activation, destination `target_app` must match `RealDesktopAuthorization.authorized_app`, and frontmost destination `(app_name, bundle_id, pid)` is verified post-activation; unexpected focus changes record `ABORTED_UNEXPECTED_FOCUS` (`partial=True`, `auto_retry_allowed=False`) and invalidate approval.
-   * **Residual TOCTOU Timing Risk**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event (e.g., an asynchronous system popup stealing focus in that millisecond). JARVIS mitigates this via hard-disabled input actions in M5, post-activation destination checks, inter-chunk focus/emergency-stop rechecks, immediate approval invalidation, zero automatic retries, and strict fail-closed rejection whenever target identity is uncertain.
+   * **Residual TOCTOU Timing Risk**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event (e.g., an asynchronous system popup stealing focus in that millisecond). Likewise, `MacOSTargetStateVerifier`'s bracketed metadata capture (`Query #1 -> In-Memory Capture -> Query #2`) is a **consistency check, not an atomic OS guarantee** — a transient ABA flicker between queries cannot be ruled out by user-space polling. JARVIS mitigates these risks via hard-disabled `click`/`type_text` in M5, strict single-window / overlay / multi-display / Retina validation, post-activation destination bundle verification, append-only session-shared approval consumption, zero automatic retries, and fail-closed rejection whenever target identity is uncertain.
 
 ## 3. Package & Directory Layout
 
@@ -63,9 +63,10 @@ jarvis-ai/
 │           ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
 │           └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
 │       └── executor/
-│           ├── __init__.py   # Desktop executor exports (M5)
-│           ├── base.py       # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
-│           └── macos.py      # MacOSDesktopExecutor (noop/wait/focus_app only) & MockChunkedTextGuard
+│           ├── __init__.py       # Desktop executor exports (M5)
+│           ├── base.py           # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
+│           ├── macos.py          # MacOSDesktopExecutor (noop/wait/focus_app), append-only ledger
+│           └── macos_verifier.py # Read-only native ARM64 MacOSTargetStateVerifier (Phase 5B)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
 ├── tests/                    # Pytest unit, integration, M4 safety, and mocked M5 executor tests

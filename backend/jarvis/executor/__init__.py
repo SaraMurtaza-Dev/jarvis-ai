@@ -26,6 +26,12 @@ from jarvis.executor.macos import (
     SessionApprovalLedger,
     get_session_approval_ledger,
 )
+from jarvis.executor.macos_verifier import (
+    DisplayBounds,
+    MacOSTargetStateVerifier,
+    WindowEntry,
+    WindowProbePayload,
+)
 
 __all__ = [
     "M5_ALLOWED_DESKTOP_ACTIONS",
@@ -37,13 +43,17 @@ __all__ = [
     "DesktopExecutionStatus",
     "DesktopExecutor",
     "DesktopFailSafeTriggeredError",
+    "DisplayBounds",
     "InputActionDisabledError",
     "MacOSDesktopExecutor",
+    "MacOSTargetStateVerifier",
     "MockChunkedTextGuard",
     "RealDesktopAuthorization",
     "SessionApprovalLedger",
     "TargetStateChangedError",
     "TargetStateVerifier",
     "TargetVerificationError",
+    "WindowEntry",
+    "WindowProbePayload",
     "get_session_approval_ledger",
 ]
