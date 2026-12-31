@@ -168,6 +168,10 @@ class ConsentedScreenCapturer:
         self._capturer = capturer
         self._consent = consent_manager
 
+    def require_local_consent(self, task_id: str) -> None:
+        """Assert `LOCAL_SCREEN_CAPTURE` consent without invoking the underlying capturer."""
+        self._consent.require_consent(task_id, ConsentScope.LOCAL_SCREEN_CAPTURE)
+
     def capture(
         self,
         task_id: str,

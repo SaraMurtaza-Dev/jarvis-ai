@@ -12,10 +12,12 @@ flowchart TD
     Model -->|"Raw Candidate Output"| Schema["Pydantic ActionProposal Validation"]
     Schema -->|"Validated Proposal"| Perm["Permission Engine & Human Approval (M4)"]
     Perm -->|"Denied / Timeout / Emergency Stop"| Audit["Redacted Audit Log (SQLite, M8)"]
-    Perm -->|"Explicitly Approved"| Exec["Approved Desktop Executor (PyAutoGUI, M5)"]
+    Perm -->|"Explicitly Approved"| Exec["Approved Desktop Executor (M5: noop/wait/focus_app only; PyAutoGUI future target)"]
     Exec -->|"Outcome Observation"| Audit
     Audit -->|"Status / Completion / Failure"| Orch
 ```
+
+> **Current M5 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestone 5. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -24,7 +26,7 @@ flowchart TD
 3. **Milestone Gating (`ADR-005`)**:
    * `M1` implements configuration validation, core schemas, and a **mocked approval gate and mocked executor for testing only**.
    * `M4` implements the full default-deny permission engine.
-   * `M5` real desktop control (`PyAutoGUI`) **must not be enabled before `M4` passes**.
+   * `M5` introduces the target-bound desktop executor (`noop`, `wait`, `focus_app` only) and native read-only macOS target-state verifier **only after `M4` passes**; real mouse/keyboard input automation (`PyAutoGUI`) remains a future blueprint target and is not installed or enabled in `M5`.
 4. **Local-First, Not Fully Offline (`ADR-007`)**: Configuration, state, and redacted audit logs remain on the local macOS filesystem (`SQLite`). Outbound network communication is restricted to Gemini API requests, and screen images transmitted to Gemini are limited strictly to the visual context required for the task.
 5. **Screen Perception Consent, Dimensions & Retention (`ADR-003`)**:
    * **Explicit user consent** (macOS Screen Recording OS permission plus explicit user task/session consent) is mandatory before capturing screen content.
@@ -34,7 +36,10 @@ flowchart TD
    * **Hard Capability Lock**: `REAL_INPUT_ACTIONS_ENABLED = False` in `backend/jarvis/executor/base.py` ensures real `click` and `type_text` cannot be unlocked via `.env`, `JarvisSettings`, or agent-generated arguments; enabling them requires separate human authorization in a future milestone.
    * **Stable Target Identity**: Approvals for desktop execution bind to `TargetStateSnapshot` (`app_name`, `bundle_id`, `pid`, `window_id`, `window_title`, `screen_state_hash`). Any drift or verification error aborts fail-closed and invalidates the approval.
    * **`focus_app` Semantics**: Source state is revalidated pre-activation, destination `target_app` must match `RealDesktopAuthorization.authorized_app`, and frontmost destination `(app_name, bundle_id, pid)` is verified post-activation; unexpected focus changes record `ABORTED_UNEXPECTED_FOCUS` (`partial=True`, `auto_retry_allowed=False`) and invalidate approval.
-   * **Residual TOCTOU Timing Risk**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event (e.g., an asynchronous system popup stealing focus in that millisecond). Likewise, `MacOSTargetStateVerifier`'s bracketed metadata capture (`Query #1 -> In-Memory Capture -> Query #2`) is a **consistency check, not an atomic OS guarantee** — a transient ABA flicker between queries cannot be ruled out by user-space polling. JARVIS mitigates these risks via hard-disabled `click`/`type_text` in M5, strict single-window / overlay / multi-display / Retina validation, post-activation destination bundle verification, append-only session-shared approval consumption, zero automatic retries, and fail-closed rejection whenever target identity is uncertain.
+   * **Consent & macOS Screen Recording Preflight (`Phase 5B`)**: `MacOSTargetStateVerifier.observe_target_state()` enforces a mandatory callable `require_local_consent(task_id)` gate **before** OS preflight, JXA window probing, and capture (with `ConsentedScreenCapturer.capture()` re-checking `LOCAL_SCREEN_CAPTURE` and emergency stop immediately before pixel capture). Before probing or capturing, the verifier also executes a read-only CoreGraphics `CGPreflightScreenCaptureAccess()` check (`argtypes = []`, `restype = ctypes.c_bool`, never prompting macOS) with strict boolean enforcement (`type(granted) is bool` and `granted is True`), failing closed with `TargetVerificationError` on `False`, non-boolean values, or unavailable CoreGraphics libraries/symbols.
+   * **Capture Geometry & Observed Scale Validation (`Phase 5B`)**: In-memory target captures (`persist=False`, `frame.saved_path is None`) reject monitor mismatches, logical-dimension mismatches, `was_resized=True`, `encoded != original`, non-uniform x/y scaling, and invalid intermediate scales. Only exact `1.0x` logical pixel dimensions or native Retina backing resolution (`display.scale_factor ± 1px`) are accepted, and `last_observed_capture_scale` is derived directly from captured original pixel dimensions divided by logical region dimensions (never copied from the display backing scale).
+   * **Dock Provenance (`Phase 5B`)**: `DockState` distinguishes explicit preferences (`explicit`), genuinely absent preferences (`unset`, where macOS defaults `autohide=False`, `magnification=False`, and `orientation="bottom"` are accepted only when corroborated by a matching non-menu-bar Dock inset), and `invalid`/`unreadable` states (which always fail closed).
+   * **Residual TOCTOU & CoreGraphics Visibility Limits**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event, and `MacOSTargetStateVerifier`'s bracketed metadata capture (`Query #1 -> In-Memory Capture -> Query #2`, including `DockState` consistency) is a **consistency check, not an atomic OS guarantee** (a transient ABA flicker between queries cannot be ruled out by user-space polling). Even with `DockState` and `visible_frame` containment, CoreGraphics metadata cannot establish per-pixel opacity/hit-test masks, compositor/Accessibility visual overlays (Zoom, VoiceOver, dimming), or intra-window popovers/menus rendered inside the same `window_id`. JARVIS mitigates these risks via hard-disabled `click`/`type_text` in M5, strict single-window / overlay / multi-display / Retina validation, post-activation destination bundle verification, append-only session-shared approval consumption, zero automatic retries, and fail-closed rejection whenever target identity or Dock state is uncertain.
 
 ## 3. Package & Directory Layout
 
@@ -50,18 +55,18 @@ jarvis-ai/
 │       │   ├── __init__.py   # Model package exports
 │       │   ├── base.py       # Provider-neutral ModelProvider protocol & contracts (M2)
 │       │   └── gemini.py     # Official google-genai GeminiModelProvider adapter (M2)
-│       └── perception/
-│           ├── __init__.py   # Screen perception exports
-│           └── capture.py    # Read-only mss/Pillow capturer, Retina metadata & retention (M3)
-│       └── safety/
-│           ├── __init__.py   # Safety engine exports (M4)
-│           ├── emergency.py  # Permanently latched per-session EmergencyStopController
-│           ├── redaction.py  # Deterministic SensitiveDataRedactor
-│           ├── limits.py     # Step, task-time, and sliding-window rate ExecutionLimiter
-│           ├── consent.py    # Separated local-capture vs. Gemini-upload ConsentManager
-│           ├── policy.py     # Independent default-deny PermissionEngine & risk tiers
-│           ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
-│           └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
+│       ├── perception/
+│       │   ├── __init__.py   # Screen perception exports
+│       │   └── capture.py    # Read-only mss/Pillow capturer, Retina metadata & retention (M3)
+│       ├── safety/
+│       │   ├── __init__.py   # Safety engine exports (M4)
+│       │   ├── emergency.py  # Permanently latched per-session EmergencyStopController
+│       │   ├── redaction.py  # Deterministic SensitiveDataRedactor
+│       │   ├── limits.py     # Step, task-time, and sliding-window rate ExecutionLimiter
+│       │   ├── consent.py    # Separated local-capture vs. Gemini-upload ConsentManager
+│       │   ├── policy.py     # Independent default-deny PermissionEngine & risk tiers
+│       │   ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
+│       │   └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
 │       └── executor/
 │           ├── __init__.py       # Desktop executor exports (M5)
 │           ├── base.py           # RealDesktopAuthorization, DesktopExecutionResult, hard input lock

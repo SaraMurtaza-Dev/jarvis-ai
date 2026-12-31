@@ -28,7 +28,9 @@ from jarvis.executor.macos import (
 )
 from jarvis.executor.macos_verifier import (
     DisplayBounds,
+    DockState,
     MacOSTargetStateVerifier,
+    VisibleFrame,
     WindowEntry,
     WindowProbePayload,
 )
@@ -44,6 +46,7 @@ __all__ = [
     "DesktopExecutor",
     "DesktopFailSafeTriggeredError",
     "DisplayBounds",
+    "DockState",
     "InputActionDisabledError",
     "MacOSDesktopExecutor",
     "MacOSTargetStateVerifier",
@@ -53,6 +56,7 @@ __all__ = [
     "TargetStateChangedError",
     "TargetStateVerifier",
     "TargetVerificationError",
+    "VisibleFrame",
     "WindowEntry",
     "WindowProbePayload",
     "get_session_approval_ledger",
