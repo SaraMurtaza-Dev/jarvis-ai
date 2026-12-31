@@ -15,7 +15,12 @@ from jarvis.config import JarvisSettings
 from jarvis.safety.emergency import EmergencyStopController
 from jarvis.safety.policy import ActionRiskTier, PolicyEvaluation
 from jarvis.safety.redaction import SensitiveDataRedactor
-from jarvis.schemas import ActionProposal, ApprovalDecision, ApprovalStatus
+from jarvis.schemas import (
+    ActionProposal,
+    ApprovalDecision,
+    ApprovalStatus,
+    TargetStateSnapshot,
+)
 
 
 def _utc_now() -> datetime:
@@ -78,6 +83,8 @@ class TerminalApprovalGate:
         policy_eval: PolicyEvaluation,
         status: ApprovalStatus,
         reason: str,
+        *,
+        target_snapshot: TargetStateSnapshot | None = None,
     ) -> ApprovalDecision:
         decided_at = self._clock()
         expires_at = decided_at + timedelta(seconds=self._timeout_seconds)
@@ -92,12 +99,15 @@ class TerminalApprovalGate:
             step_number=proposal.step_number,
             expires_at=expires_at,
             risk_tier=policy_eval.risk_tier.value,
+            target_snapshot=target_snapshot,
         )
 
     def _format_summary(
         self,
         proposal: ActionProposal,
         policy_eval: PolicyEvaluation,
+        *,
+        target_snapshot: TargetStateSnapshot | None = None,
     ) -> tuple[str, str]:
         redacted_params = self._redactor.redact_mapping(proposal.parameters)
         redacted_rationale = self._redactor.redact_text(proposal.rationale)
@@ -106,17 +116,23 @@ class TerminalApprovalGate:
             if policy_eval.risk_tier == ActionRiskTier.ELEVATED
             else "[LOW-RISK ACTION]"
         )
-        summary = "\n".join(
-            [
-                f"--- JARVIS Approval Request {risk_banner} ---",
-                f"Session:     {self._emergency_stop.session_id}",
-                f"Task / Step: {proposal.task_id} / step {proposal.step_number}",
-                f"Proposal ID: {proposal.proposal_id} (fp={proposal.payload_fingerprint()[:12]})",
-                f"Action:      {proposal.action_type.value} -> {proposal.target_app}",
-                f"Parameters:  {json.dumps(redacted_params, sort_keys=True)}",
-                f"Rationale:   {redacted_rationale}",
-            ]
-        )
+        lines = [
+            f"--- JARVIS Approval Request {risk_banner} ---",
+            f"Session:     {self._emergency_stop.session_id}",
+            f"Task / Step: {proposal.task_id} / step {proposal.step_number}",
+            f"Proposal ID: {proposal.proposal_id} (fp={proposal.payload_fingerprint()[:12]})",
+            f"Action:      {proposal.action_type.value} -> {proposal.target_app}",
+            f"Parameters:  {json.dumps(redacted_params, sort_keys=True)}",
+            f"Rationale:   {redacted_rationale}",
+        ]
+        if target_snapshot is not None:
+            redacted_title = self._redactor.redact_text(target_snapshot.window_title)
+            lines.append(
+                f"Target:      {target_snapshot.app_name} ({target_snapshot.bundle_id}, "
+                f"pid={target_snapshot.pid}, win={target_snapshot.window_id}, "
+                f"title={redacted_title!r}, hash={target_snapshot.screen_state_hash[:12]})"
+            )
+        summary = "\n".join(lines)
         if policy_eval.requires_elevated_confirmation:
             prompt = "Higher-risk action — type 'yes' to approve (default deny) [yes/N]: "
         else:
@@ -269,12 +285,16 @@ class TerminalApprovalGate:
         self,
         proposal: ActionProposal,
         policy_eval: PolicyEvaluation,
+        *,
+        target_snapshot: TargetStateSnapshot | None = None,
     ) -> ApprovalDecision:
         """Prompt the user in the terminal with reliable timeout and emergency-stop handling."""
         if not isinstance(proposal, ActionProposal):
             raise TypeError("TerminalApprovalGate requires a validated ActionProposal.")
         if not isinstance(policy_eval, PolicyEvaluation):
             raise TypeError("TerminalApprovalGate requires a PolicyEvaluation.")
+        if target_snapshot is not None and not isinstance(target_snapshot, TargetStateSnapshot):
+            raise TypeError("target_snapshot must be a TargetStateSnapshot or None.")
 
         with self._prompt_lock:
             if not policy_eval.allowed:
@@ -283,6 +303,7 @@ class TerminalApprovalGate:
                     policy_eval,
                     ApprovalStatus.DENIED,
                     f"Blocked by PermissionEngine: {policy_eval.reason}",
+                    target_snapshot=target_snapshot,
                 )
 
             if self._emergency_stop.is_triggered:
@@ -291,9 +312,14 @@ class TerminalApprovalGate:
                     policy_eval,
                     ApprovalStatus.DENIED,
                     "Emergency stop is latched before approval prompt.",
+                    target_snapshot=target_snapshot,
                 )
 
-            summary, prompt = self._format_summary(proposal, policy_eval)
+            summary, prompt = self._format_summary(
+                proposal,
+                policy_eval,
+                target_snapshot=target_snapshot,
+            )
             self._output_fn(summary)
 
             if self._input_stream is not None:
@@ -313,7 +339,13 @@ class TerminalApprovalGate:
                 )
 
             if early_status is not None:
-                return self._build_decision(proposal, policy_eval, early_status, early_reason)
+                return self._build_decision(
+                    proposal,
+                    policy_eval,
+                    early_status,
+                    early_reason,
+                    target_snapshot=target_snapshot,
+                )
 
             # Final emergency-stop check before issuing APPROVED.
             if self._emergency_stop.is_triggered:
@@ -322,6 +354,7 @@ class TerminalApprovalGate:
                     policy_eval,
                     ApprovalStatus.DENIED,
                     "Emergency stop triggered during terminal approval prompt.",
+                    target_snapshot=target_snapshot,
                 )
 
             raw_answer = (raw_text or "").strip().lower()
@@ -332,12 +365,14 @@ class TerminalApprovalGate:
                         policy_eval,
                         ApprovalStatus.APPROVED,
                         "Explicit 'yes' confirmation granted for higher-risk action.",
+                        target_snapshot=target_snapshot,
                     )
                 return self._build_decision(
                     proposal,
                     policy_eval,
                     ApprovalStatus.DENIED,
                     "Higher-risk action requires explicit 'yes' confirmation; denied.",
+                    target_snapshot=target_snapshot,
                 )
 
             if raw_answer in ("y", "yes"):
@@ -346,6 +381,7 @@ class TerminalApprovalGate:
                     policy_eval,
                     ApprovalStatus.APPROVED,
                     "Explicit user approval granted in terminal.",
+                    target_snapshot=target_snapshot,
                 )
 
             return self._build_decision(
@@ -353,4 +389,5 @@ class TerminalApprovalGate:
                 policy_eval,
                 ApprovalStatus.DENIED,
                 "User denied or provided non-affirmative response.",
+                target_snapshot=target_snapshot,
             )

@@ -85,6 +85,11 @@ class GeminiModelProvider:
     def model_name(self) -> str:
         return self._settings.jarvis_gemini_model
 
+    @property
+    def max_retries(self) -> int:
+        """Configured provider-level retry count (read-only capability contract)."""
+        return self._max_retries
+
     def _get_or_create_client(self) -> Any:
         if self._client is not None:
             return self._client
