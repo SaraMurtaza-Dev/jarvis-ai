@@ -8,14 +8,14 @@ Milestones follow a strict safety-first sequence (`ADR-005`). Each milestone req
 
 ## Phase 1 — Core Foundation & Safety Gate (`M1`–`M4`)
 
-### M1 — Project Foundation *(Current)*
-* **Scope**: `uv` Python 3.12+ setup, repository layout, `.gitignore`, `.env.example`, Pydantic configuration loader (`JarvisSettings`), `ActionProposal` / `ApprovalDecision` schemas, testing-only mocked proposal generator and mocked approval gate, `pytest` test suite, and baseline documentation.
+### M1 — Project Foundation *(Completed & Approved)*
+* **Scope**: `uv` Python 3.12+ setup, repository layout, `.gitignore`, `.env.example`, Pydantic configuration loader (`JarvisSettings`), deeply immutable `ActionProposal` / `ApprovalDecision` schemas, testing-only mocked proposal generator and fingerprint-bound mocked approval gate, `pytest` test suite, and baseline documentation.
 * **Restrictions**: Mocked approval gate is for testing only (full permission engine remains in `M4`). Zero real desktop control, zero mouse/keyboard automation, zero live Gemini API calls.
-* **Acceptance Criteria**: `uv` environment resolves cleanly; `pytest` passes config, secret-redaction, schema validation, default-deny mock gating, emergency-stop, and bypass-prevention tests.
+* **Status**: Completed and approved (`bc20a70`, 41 passing tests).
 
-### M2 — Gemini Integration *(Pending M1 Approval)*
-* **Scope**: Official `google-genai` adapter behind an internal `ModelProvider` interface; multimodal input support; structured Pydantic `ActionProposal` parsing; retry/timeout bounds; latency and token logging.
-* **Restrictions**: Still paired strictly with mocked approval gate and mocked executor (no real desktop control).
+### M2 — Gemini Integration *(Current — Awaiting Review Before M3)*
+* **Scope**: Official `google-genai` adapter (`GeminiModelProvider`) behind the provider-neutral `ModelProvider` protocol; task-scoped multimodal `VisualContext` support; structured JSON parsing into strictly validated `ActionProposal` models; bounded retries, timeout handling, API key redaction, and empirical latency/token telemetry; integration with `MockOrchestratorLoop` + `MockApprovalGate` + `MockDesktopExecutor`.
+* **Restrictions**: Paired strictly with mocked approval gate and mocked executor (no screen capture, no full `M4` permission engine, no real desktop control).
 
 ### M3 — Screen Perception *(Pending)*
 * **Scope**: macOS screenshot capture via `mss`; Retina/HiDPI metadata tracking; task-scoped capture so images sent to Gemini are limited strictly to the context needed for the task; minimal local retention and cleanup.

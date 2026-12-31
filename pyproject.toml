@@ -5,10 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "jarvis-ai"
 version = "0.1.0"
-description = "Local-first, human-supervised AI desktop assistant for macOS (Milestone 1 Foundation)"
+description = "Local-first, human-supervised AI desktop assistant for macOS"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "google-genai>=1.0.0,<2.0.0",
     "pydantic>=2.9.0,<3.0.0",
     "pydantic-settings>=2.6.0,<3.0.0",
 ]

@@ -170,10 +170,11 @@ class ApprovalDecision(BaseModel):
 
 
 class StepOutcomeStatus(StrEnum):
-    """Terminal disposition of a single step in the Milestone 1 mocked loop."""
+    """Terminal disposition of a single step in the mocked loop."""
 
     EXECUTED_MOCK = "executed_mock"
     BLOCKED_VALIDATION = "blocked_validation"
+    BLOCKED_MODEL_ERROR = "blocked_model_error"
     BLOCKED_STEP_MISMATCH = "blocked_step_mismatch"
     BLOCKED_UNAPPROVED = "blocked_unapproved"
     BLOCKED_EMERGENCY_STOP = "blocked_emergency_stop"

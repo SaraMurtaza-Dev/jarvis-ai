@@ -33,17 +33,21 @@ flowchart TD
 jarvis-ai/
 ├── backend/
 │   └── jarvis/
-│       ├── __init__.py   # Package exports & version
-│       ├── config.py     # Pydantic BaseSettings loader & secret redaction
-│       ├── schemas.py    # ActionProposal, ApprovalDecision, audit record contracts
-│       └── mocks.py      # M1 testing-only mocked proposal, approval gate, and loop harness
-├── frontend/             # Reserved placeholder for Next.js dashboard (M10)
-├── docs/                 # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                # Pytest unit and safety-bypass verification tests
-├── pyproject.toml        # uv Python 3.12+ configuration
-├── .env.example          # Safe environment variable template
-├── .gitignore            # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
-└── README.md             # Quickstart and milestone status
+│       ├── __init__.py       # Package exports & version
+│       ├── config.py         # Pydantic BaseSettings loader & secret redaction
+│       ├── schemas.py        # Deeply immutable ActionProposal, ApprovalDecision, audit records
+│       ├── mocks.py          # Testing-only mocked proposal, approval gate, and loop harness
+│       └── model/
+│           ├── __init__.py   # Model package exports
+│           ├── base.py       # Provider-neutral ModelProvider protocol & contracts (M2)
+│           └── gemini.py     # Official google-genai GeminiModelProvider adapter (M2)
+├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
+├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
+├── tests/                    # Pytest unit and integration tests
+├── pyproject.toml            # uv Python 3.12+ configuration
+├── .env.example              # Safe environment variable template
+├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
+└── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `model/` (`M2`), `perception/` (`M3`), `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `perception/` (`M3`), `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).

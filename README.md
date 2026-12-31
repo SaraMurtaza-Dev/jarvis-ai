@@ -11,13 +11,13 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
 
 ## Milestone Status
 
-* **Current Milestone**: **M1 — Project Foundation** *(Complete — awaiting review before `M2`)*
-  * Python 3.12+ workspace managed with `uv`
-  * Pydantic v2 configuration loader (`backend/jarvis/config.py`) with `SecretStr` redaction
-  * Strict Pydantic action & approval schemas (`backend/jarvis/schemas.py`)
-  * Testing-only mocked proposal generator, mocked approval gate, and mocked loop harness (`backend/jarvis/mocks.py`)
-  * Automated `pytest` unit test suite (`tests/`)
-  * Canonical engineering documentation (`docs/`)
+* **M1 — Project Foundation**: Complete & approved (`bc20a70`)
+* **M2 — Gemini Integration**: Complete *(awaiting source-code review before `M3`)*
+  * Provider-neutral `ModelProvider` protocol & request/response contracts (`backend/jarvis/model/base.py`)
+  * `GeminiModelProvider` adapter via official `google-genai` SDK (`backend/jarvis/model/gemini.py`) with structured JSON parsing, task-scoped multimodal `VisualContext` support, bounded retries, secret redaction, and empirical latency/token telemetry
+  * Mocked loop provider integration (`run_provider_step` in `backend/jarvis/mocks.py`) preserving strict separation between proposals and execution
+  * Automated `pytest` unit and integration suite (`tests/`)
+  * No screen capture (`M3`), full permission engine (`M4`), or real desktop control (`M5`) enabled yet
 
 ---
 
@@ -25,10 +25,10 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
 
 ```text
 jarvis-ai/
-├── backend/jarvis/   # Python runtime: config, schemas, and M1 testing mocks
+├── backend/jarvis/   # Python runtime: config, schemas, model adapter (M2), and testing mocks
 ├── frontend/         # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/             # Blueprint v2.1 (canonical), ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/            # Pytest unit tests for configuration, schemas, and mandatory gating
+├── tests/            # Pytest unit and integration tests for config, schemas, gating, and Gemini
 ├── pyproject.toml    # uv project metadata and dependencies
 ├── .env.example      # Safe environment template (never commit real secrets)
 ├── .gitignore        # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs

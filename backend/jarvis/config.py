@@ -32,7 +32,7 @@ class JarvisSettings(BaseSettings):
 
     # Optional in M1 because live Gemini calls are deferred to M2.
     gemini_api_key: SecretStr | None = None
-    jarvis_gemini_model: str = Field(default="gemini-2.5-flash", min_length=1)
+    jarvis_gemini_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
 
     # ADR-005: Only Level 1 (per-action approval) is permitted in Milestone 1.
     jarvis_autonomy_level: int = Field(default=1, ge=1, le=1)

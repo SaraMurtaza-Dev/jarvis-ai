@@ -1,9 +1,9 @@
-"""JARVIS AI — Milestone 1 Foundation Package.
+"""JARVIS AI — Local-first, human-supervised AI desktop assistant runtime.
 
-Local-first, human-supervised desktop assistant runtime skeleton.
-Milestone 1 contains configuration validation, data schemas, and testing-only
-mocked proposal/approval/executor components. No real desktop control or live
-model calls are enabled in Milestone 1.
+Milestone 1–2 scope: Pydantic configuration validation, strict action/approval
+contracts, provider-neutral Gemini model adapter, and testing-only mocked
+approval gate and mocked executor. No screen capture (`M3`), full permission
+engine (`M4`), or real desktop control (`M5`) is enabled yet.
 """
 
 from jarvis.config import JarvisSettings, load_settings
@@ -12,6 +12,18 @@ from jarvis.mocks import (
     MockDesktopExecutor,
     MockOrchestratorLoop,
     MockProposalGenerator,
+)
+from jarvis.model import (
+    GeminiModelProvider,
+    ModelConfigurationError,
+    ModelProposalResult,
+    ModelProvider,
+    ModelProviderError,
+    ModelResponseValidationError,
+    ModelTimeoutError,
+    ProposalRequest,
+    TokenUsage,
+    VisualContext,
 )
 from jarvis.schemas import (
     ActionProposal,
@@ -22,20 +34,30 @@ from jarvis.schemas import (
     StepOutcomeStatus,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "ActionProposal",
     "ActionType",
     "ApprovalDecision",
     "ApprovalStatus",
+    "GeminiModelProvider",
     "JarvisSettings",
     "MockApprovalGate",
     "MockDesktopExecutor",
     "MockExecutionRecord",
     "MockOrchestratorLoop",
     "MockProposalGenerator",
+    "ModelConfigurationError",
+    "ModelProposalResult",
+    "ModelProvider",
+    "ModelProviderError",
+    "ModelResponseValidationError",
+    "ModelTimeoutError",
+    "ProposalRequest",
     "StepOutcomeStatus",
+    "TokenUsage",
+    "VisualContext",
     "__version__",
     "load_settings",
 ]

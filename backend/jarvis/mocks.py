@@ -17,6 +17,13 @@ from typing import Any
 from pydantic import ValidationError
 
 from jarvis.config import JarvisSettings
+from jarvis.model.base import (
+    ModelProposalResult,
+    ModelProvider,
+    ModelProviderError,
+    ModelResponseValidationError,
+    ProposalRequest,
+)
 from jarvis.schemas import (
     ActionProposal,
     ActionType,
@@ -239,6 +246,7 @@ class MockOrchestratorLoop:
         self.approval_gate = approval_gate
         self.executor = executor or MockDesktopExecutor()
         self.audit_log: list[MockExecutionRecord] = []
+        self.model_results: list[ModelProposalResult] = []
         self._emergency_stop = False
         self._steps_attempted = 0
 
@@ -381,7 +389,7 @@ class MockOrchestratorLoop:
             self.audit_log.append(record)
             return record
 
-        # 4. Mocked execution only (no real desktop control in M1)
+        # 4. Mocked execution only (no real desktop control in M1/M2)
         record = self.executor.execute_approved(
             proposal,
             decision,
@@ -389,3 +397,87 @@ class MockOrchestratorLoop:
         )
         self.audit_log.append(record)
         return record
+
+    def run_provider_step(
+        self,
+        provider: ModelProvider,
+        request: ProposalRequest,
+    ) -> MockExecutionRecord:
+        """Request a proposal from `provider` and enforce mandatory validation, approval, and mocked execution."""
+        if not isinstance(request, ProposalRequest):
+            raise TypeError("run_provider_step requires a validated ProposalRequest.")
+
+        expected_step = self.next_step_number
+
+        if self._emergency_stop:
+            record = MockExecutionRecord(
+                task_id=request.task_id,
+                proposal_id=None,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_EMERGENCY_STOP,
+                executed=False,
+                detail="Step blocked before model call: emergency stop is active.",
+            )
+            self.audit_log.append(record)
+            return record
+
+        if expected_step > self.settings.jarvis_max_steps:
+            record = MockExecutionRecord(
+                task_id=request.task_id,
+                proposal_id=None,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_STEP_LIMIT,
+                executed=False,
+                detail=(
+                    f"Step blocked before model call: max_steps limit "
+                    f"({self.settings.jarvis_max_steps}) reached."
+                ),
+            )
+            self.audit_log.append(record)
+            return record
+
+        if request.step_number != expected_step:
+            self._steps_attempted = expected_step
+            record = MockExecutionRecord(
+                task_id=request.task_id,
+                proposal_id=None,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_STEP_MISMATCH,
+                executed=False,
+                detail=(
+                    f"ProposalRequest step_number mismatch before model call: "
+                    f"expected step {expected_step}, received step {request.step_number}."
+                ),
+            )
+            self.audit_log.append(record)
+            return record
+
+        try:
+            model_result = provider.propose_action(request)
+        except ModelResponseValidationError as exc:
+            self._steps_attempted = expected_step
+            record = MockExecutionRecord(
+                task_id=request.task_id,
+                proposal_id=None,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_VALIDATION,
+                executed=False,
+                detail=f"Model response failed mandatory validation: {exc}",
+            )
+            self.audit_log.append(record)
+            return record
+        except ModelProviderError as exc:
+            self._steps_attempted = expected_step
+            record = MockExecutionRecord(
+                task_id=request.task_id,
+                proposal_id=None,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_MODEL_ERROR,
+                executed=False,
+                detail=f"Model provider error: {exc}",
+            )
+            self.audit_log.append(record)
+            return record
+
+        self.model_results.append(model_result)
+        return self.run_step(model_result.proposal)
