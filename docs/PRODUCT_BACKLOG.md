@@ -29,7 +29,7 @@ Milestones follow a strict safety-first sequence (`ADR-005`). Each milestone req
 
 ## Phase 2 — Supervised Execution & Planning (`M5`–`M8`)
 
-* **M5 — Desktop Control** *(Next — Implementation Plan Under Review)*: `PyAutoGUI` executor restricted exclusively to actions carrying valid, unexpired, single-use `M4` 5-tuple approvals within allowlisted macOS apps.
+* **M5 — Desktop Control (Phase 5A)** *(Completed & Approved — 91 passing tests, 100% mocked backends; `noop`, `wait`, `focus_app` only)*: `MacOSDesktopExecutor` enforcing separate `RealDesktopAuthorization` with mandatory `authorized_bundle_id` for `focus_app`, session-shared `SessionApprovalLedger` across executor instances, stable `TargetStateSnapshot` revalidation (`app_name`, `bundle_id`, `pid`, `window_id`, `window_title`, `screen_state_hash`), explicit `focus_app` source/destination verification, immediate approval invalidation, accurate partial reporting with zero auto-retry, and hard-disabled real `click`/`type_text` (`REAL_INPUT_ACTIONS_ENABLED = False`). Concrete `MacOSTargetStateVerifier` design under review prior to implementation.
 * **M6 — Execution Loop**: End-to-end single-agent custom orchestration loop (`observe → propose → validate → approve → act → verify`) with empirical latency/cost telemetry.
 * **M7 — Planning**: Bounded multi-step plan proposals (Level 2 opt-in); evaluate multi-agent concepts only if justified after single-agent stability.
 * **M8 — Memory**: Local `SQLite` persistence for task runs, session state, and redacted audit logs with retention enforcement.

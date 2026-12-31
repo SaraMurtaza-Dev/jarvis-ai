@@ -30,6 +30,11 @@ flowchart TD
    * **Explicit user consent** (macOS Screen Recording OS permission plus explicit user task/session consent) is mandatory before capturing screen content.
    * `DisplayMetadata` explicitly records logical macOS point dimensions (`logical_width`/`logical_height`), native captured pixel dimensions (`original_pixel_width`/`original_pixel_height`), and final encoded pixel dimensions (`encoded_pixel_width`/`encoded_pixel_height`, `was_resized`) so downscaled images never corrupt Retina coordinate scaling.
    * Expired local `.screenshot.*` files are purged automatically on application startup (`cleanup_expired_screenshots_on_startup` / `MssScreenCapturer.__init__`) as well as on optional local persistence.
+6. **Desktop Execution Binding, `focus_app` Semantics & Residual Timing Risks (`M5`)**:
+   * **Hard Capability Lock**: `REAL_INPUT_ACTIONS_ENABLED = False` in `backend/jarvis/executor/base.py` ensures real `click` and `type_text` cannot be unlocked via `.env`, `JarvisSettings`, or agent-generated arguments; enabling them requires separate human authorization in a future milestone.
+   * **Stable Target Identity**: Approvals for desktop execution bind to `TargetStateSnapshot` (`app_name`, `bundle_id`, `pid`, `window_id`, `window_title`, `screen_state_hash`). Any drift or verification error aborts fail-closed and invalidates the approval.
+   * **`focus_app` Semantics**: Source state is revalidated pre-activation, destination `target_app` must match `RealDesktopAuthorization.authorized_app`, and frontmost destination `(app_name, bundle_id, pid)` is verified post-activation; unexpected focus changes record `ABORTED_UNEXPECTED_FOCUS` (`partial=True`, `auto_retry_allowed=False`) and invalidate approval.
+   * **Residual TOCTOU Timing Risk**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event (e.g., an asynchronous system popup stealing focus in that millisecond). JARVIS mitigates this via hard-disabled input actions in M5, post-activation destination checks, inter-chunk focus/emergency-stop rechecks, immediate approval invalidation, zero automatic retries, and strict fail-closed rejection whenever target identity is uncertain.
 
 ## 3. Package & Directory Layout
 
@@ -57,13 +62,17 @@ jarvis-ai/
 │           ├── policy.py     # Independent default-deny PermissionEngine & risk tiers
 │           ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
 │           └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
+│       └── executor/
+│           ├── __init__.py   # Desktop executor exports (M5)
+│           ├── base.py       # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
+│           └── macos.py      # MacOSDesktopExecutor (noop/wait/focus_app only) & MockChunkedTextGuard
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit, integration, and M4 safety acceptance tests
+├── tests/                    # Pytest unit, integration, M4 safety, and mocked M5 executor tests
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).

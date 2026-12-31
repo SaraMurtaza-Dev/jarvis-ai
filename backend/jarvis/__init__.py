@@ -1,12 +1,30 @@
 """JARVIS AI — Local-first, human-supervised AI desktop assistant runtime.
 
-Milestone 1–4 scope: Pydantic configuration validation, strict action/approval
+Milestone 1–5 scope: Pydantic configuration validation, strict action/approval
 contracts, provider-neutral Gemini model adapter, read-only `mss` screen
-perception, and the full M4 Safety Engine paired strictly with mocked execution
-(`MockDesktopExecutor`). No real desktop control (`M5`) is enabled yet.
+perception, full M4 Safety Engine, and M5 gated desktop execution (`noop`,
+`wait`, `focus_app` only; real `click` and `type_text` remain hard-disabled).
 """
 
 from jarvis.config import JarvisSettings, load_settings
+from jarvis.executor import (
+    M5_ALLOWED_DESKTOP_ACTIONS,
+    REAL_INPUT_ACTIONS_ENABLED,
+    AppIdentity,
+    DesktopAuthorizationError,
+    DesktopExecutionError,
+    DesktopExecutionResult,
+    DesktopExecutionStatus,
+    DesktopExecutor,
+    DesktopFailSafeTriggeredError,
+    InputActionDisabledError,
+    MacOSDesktopExecutor,
+    MockChunkedTextGuard,
+    RealDesktopAuthorization,
+    TargetStateChangedError,
+    TargetStateVerifier,
+    TargetVerificationError,
+)
 from jarvis.mocks import (
     MockApprovalGate,
     MockDesktopExecutor,
@@ -65,16 +83,20 @@ from jarvis.schemas import (
     ApprovalStatus,
     MockExecutionRecord,
     StepOutcomeStatus,
+    TargetStateSnapshot,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "BLOCKED_SENSITIVE_APPS",
+    "M5_ALLOWED_DESKTOP_ACTIONS",
+    "REAL_INPUT_ACTIONS_ENABLED",
     "REDACTED_PLACEHOLDER",
     "ActionProposal",
     "ActionRiskTier",
     "ActionType",
+    "AppIdentity",
     "ApprovalDecision",
     "ApprovalStatus",
     "CaptureRegion",
@@ -85,15 +107,24 @@ __all__ = [
     "ConsentScope",
     "ConsentedModelProvider",
     "ConsentedScreenCapturer",
+    "DesktopAuthorizationError",
+    "DesktopExecutionError",
+    "DesktopExecutionResult",
+    "DesktopExecutionStatus",
+    "DesktopExecutor",
+    "DesktopFailSafeTriggeredError",
     "DisplayMetadata",
     "EmergencyStopController",
     "ExecutionLimiter",
     "GeminiModelProvider",
+    "InputActionDisabledError",
     "InvalidCaptureRegionError",
     "JarvisSettings",
     "LimitCheckResult",
     "LocalScreenConsentError",
+    "MacOSDesktopExecutor",
     "MockApprovalGate",
+    "MockChunkedTextGuard",
     "MockDesktopExecutor",
     "MockExecutionRecord",
     "MockOrchestratorLoop",
@@ -108,18 +139,22 @@ __all__ = [
     "PermissionEngine",
     "PolicyEvaluation",
     "ProposalRequest",
+    "RealDesktopAuthorization",
     "SafeMockOrchestrator",
     "ScreenCapturer",
     "ScreenPerceptionError",
     "ScreenPermissionError",
     "SensitiveDataRedactor",
     "StepOutcomeStatus",
+    "TargetStateChangedError",
+    "TargetStateSnapshot",
+    "TargetStateVerifier",
+    "TargetVerificationError",
     "TerminalApprovalGate",
     "TokenUsage",
     "VisualContext",
     "VisualTransmissionConsentError",
     "__version__",
-    "classify_action_risk",
     "cleanup_expired_screenshots_on_startup",
     "load_settings",
 ]

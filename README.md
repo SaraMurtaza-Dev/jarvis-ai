@@ -23,7 +23,12 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
   * `TerminalApprovalGate` (`backend/jarvis/safety/approval.py`) with stricter `'yes'` confirmation for higher-risk actions, non-interfering `select`-based timeout and emergency-stop polling, and 5-tuple approval binding (`session_id`, `task_id`, `proposal_id`, `step_number`, `payload_fingerprint`) with `expires_at`
   * Separated `ConsentScope.LOCAL_SCREEN_CAPTURE` and `ConsentScope.SEND_VISUAL_TO_GEMINI` (`backend/jarvis/safety/consent.py`)
   * `ExecutionLimiter` (step, task wall-clock time, and sliding-window rate limits), `SensitiveDataRedactor`, permanently latched per-session `EmergencyStopController`, and `SafeMockOrchestrator` backed strictly by `MockDesktopExecutor`
-* **M5 — Desktop Control**: Next *(implementation plan under review; no real desktop control enabled yet)*
+* **M5 — Desktop Control (Phase 5A)**: Complete & approved *(91 passing tests with 100% mocked desktop backends; `noop`, `wait`, `focus_app` only; real `click` and `type_text` hard-disabled)*
+  * Stable target identity binding (`TargetStateSnapshot`: `app_name`, `bundle_id`, `pid`, `window_id`, `window_title`, `screen_state_hash`) and immediate pre-execution revalidation in `backend/jarvis/executor/macos.py`
+  * Session-shared `SessionApprovalLedger` preventing approval reuse across executor instances within the same session
+  * Separate `RealDesktopAuthorization` requiring destination `authorized_bundle_id` for `focus_app`
+  * Explicit `focus_app` source revalidation + post-activation destination verification (app name + bundle ID) with immediate approval invalidation and zero auto-retry on unexpected focus changes
+  * Hard capability lock (`REAL_INPUT_ACTIONS_ENABLED = False`) preventing real `click`/`type_text` from being unlocked via config or agent arguments; mocked inter-chunk focus/stop guard (`MockChunkedTextGuard`) verified in automated tests
 
 ---
 
@@ -31,10 +36,10 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
 
 ```text
 jarvis-ai/
-├── backend/jarvis/   # Python runtime: config, schemas, model (M2), perception (M3), safety (M4), mocks
+├── backend/jarvis/   # Python runtime: config, schemas, model (M2), perception (M3), safety (M4), executor (M5), mocks
 ├── frontend/         # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/             # Blueprint v2.1 (canonical), ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/            # Pytest unit, integration, and M4 safety acceptance tests
+├── tests/            # Pytest unit, integration, M4 safety, and mocked M5 executor tests
 ├── pyproject.toml    # uv project metadata and dependencies
 ├── .env.example      # Safe environment template (never commit real secrets)
 ├── .gitignore        # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs

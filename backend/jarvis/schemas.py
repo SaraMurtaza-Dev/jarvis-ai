@@ -152,11 +152,50 @@ class ApprovalStatus(StrEnum):
     EXPIRED = "expired"
 
 
+class TargetStateSnapshot(BaseModel):
+    """Immutable snapshot of stable macOS target identity and observed screen state.
+
+    Binds action approvals to stable application and window identifiers
+    (`app_name`, `bundle_id`, `pid`, `window_id`, `window_title`) plus the
+    observed `screen_state_hash` so drift or ambiguous identity fails closed.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    app_name: str = Field(min_length=1)
+    bundle_id: str = Field(min_length=1)
+    pid: int = Field(gt=0)
+    window_id: str = Field(min_length=1)
+    window_title: str = Field(min_length=1)
+    screen_state_hash: str = Field(min_length=64, max_length=64)
+    captured_at: datetime = Field(default_factory=_utc_now)
+
+    @field_validator("app_name", "bundle_id", "window_id", "window_title", "screen_state_hash")
+    @classmethod
+    def _strip_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Target identity fields must not be blank.")
+        return cleaned
+
+    def identity_tuple(self) -> tuple[str, str, int, str, str, str]:
+        """Return normalized identity tuple for deterministic comparison."""
+        return (
+            self.app_name.lower(),
+            self.bundle_id.lower(),
+            self.pid,
+            self.window_id,
+            self.window_title,
+            self.screen_state_hash.lower(),
+        )
+
+
 class ApprovalDecision(BaseModel):
     """Immutable decision record produced by an approval gate for a specific proposal.
 
     In M4+, approvals are bound to `(session_id, task_id, proposal_id, step_number,
-    proposal_fingerprint)` and carry an explicit `expires_at` deadline.
+    proposal_fingerprint)` and carry an explicit `expires_at` deadline. In M5+,
+    desktop execution approvals additionally bind to `target_snapshot`.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -171,6 +210,7 @@ class ApprovalDecision(BaseModel):
     step_number: int | None = Field(default=None, ge=1)
     expires_at: datetime | None = None
     risk_tier: str | None = None
+    target_snapshot: TargetStateSnapshot | None = None
 
     @property
     def is_approved(self) -> bool:
@@ -198,9 +238,11 @@ class ApprovalDecision(BaseModel):
 
 
 class StepOutcomeStatus(StrEnum):
-    """Terminal disposition of a single step in the mocked loop."""
+    """Terminal disposition of a single step in the loop."""
 
     EXECUTED_MOCK = "executed_mock"
+    EXECUTED_DESKTOP = "executed_desktop"
+    PARTIAL_EXECUTION = "partial_execution"
     BLOCKED_VALIDATION = "blocked_validation"
     BLOCKED_POLICY = "blocked_policy"
     BLOCKED_CONSENT = "blocked_consent"
@@ -208,6 +250,7 @@ class StepOutcomeStatus(StrEnum):
     BLOCKED_MODEL_ERROR = "blocked_model_error"
     BLOCKED_STEP_MISMATCH = "blocked_step_mismatch"
     BLOCKED_UNAPPROVED = "blocked_unapproved"
+    BLOCKED_TARGET_CHANGED = "blocked_target_changed"
     BLOCKED_EMERGENCY_STOP = "blocked_emergency_stop"
     BLOCKED_STEP_LIMIT = "blocked_step_limit"
 
