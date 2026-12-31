@@ -1,18 +1,28 @@
 """Pydantic contracts for proposed actions, approvals, and mocked execution records.
 
 Enforces ADR-002 mandatory schema validation prior to approval gating or execution.
+All `ActionProposal` payloads—including nested parameter structures—are deeply
+immutable so approved proposals cannot be mutated in-place after validation.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
+from types import MappingProxyType
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, PlainValidator, field_validator
 
 ScalarParameter = str | int | float | bool
+type FrozenParameterValue = (
+    ScalarParameter
+    | tuple[FrozenParameterValue, ...]
+    | Mapping[str, FrozenParameterValue]
+)
 
 FORBIDDEN_PARAMETER_SUBSTRINGS: tuple[str, ...] = (
     "password",
@@ -31,6 +41,42 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _validate_and_freeze_parameter_value(value: Any) -> FrozenParameterValue:
+    """Recursively validate and convert parameter values into deeply immutable objects."""
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        frozen_dict: dict[str, FrozenParameterValue] = {}
+        for raw_key, nested_val in value.items():
+            if not isinstance(raw_key, str):
+                raise ValueError("All parameter keys must be strings.")
+            normalized_key = raw_key.strip().lower()
+            if not normalized_key:
+                raise ValueError("Parameter keys must not be empty.")
+            for forbidden in FORBIDDEN_PARAMETER_SUBSTRINGS:
+                if forbidden in normalized_key:
+                    raise ValueError(
+                        f"Credential or secret parameter '{raw_key}' is prohibited by safety policy."
+                    )
+            frozen_dict[raw_key] = _validate_and_freeze_parameter_value(nested_val)
+        return MappingProxyType(frozen_dict)
+    if isinstance(value, (list, tuple)):
+        return tuple(_validate_and_freeze_parameter_value(item) for item in value)
+    raise ValueError(
+        f"Unsupported parameter value type '{type(value).__name__}'. "
+        "Allowed types: str, int, float, bool, mapping, or sequence."
+    )
+
+
+def _to_plain_json_data(value: Any) -> Any:
+    """Recursively convert frozen MappingProxyType/tuple structures to JSON-serializable data."""
+    if isinstance(value, Mapping):
+        return {k: _to_plain_json_data(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_to_plain_json_data(item) for item in value]
+    return value
+
+
 class ActionType(StrEnum):
     """Low-risk candidate action types modeled as pure data schemas."""
 
@@ -42,17 +88,34 @@ class ActionType(StrEnum):
     COMPLETE = "complete"
 
 
-class ActionProposal(BaseModel):
-    """Structured candidate action proposed for evaluation and human approval."""
+def _validate_and_freeze_parameters(value: Any) -> Mapping[str, FrozenParameterValue]:
+    if value is None:
+        return MappingProxyType({})
+    if not isinstance(value, Mapping):
+        raise ValueError("parameters must be a mapping.")
+    frozen = _validate_and_freeze_parameter_value(value)
+    assert isinstance(frozen, MappingProxyType)
+    return frozen
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+
+FrozenParameters = Annotated[
+    Mapping[str, Any],
+    PlainValidator(_validate_and_freeze_parameters),
+    PlainSerializer(_to_plain_json_data, return_type=dict[str, Any]),
+]
+
+
+class ActionProposal(BaseModel):
+    """Deeply immutable structured candidate action proposed for evaluation and human approval."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, arbitrary_types_allowed=True)
 
     proposal_id: str = Field(min_length=1)
     task_id: str = Field(min_length=1)
     step_number: int = Field(ge=1, le=1000)
     action_type: ActionType
     target_app: str = Field(min_length=1)
-    parameters: dict[str, ScalarParameter] = Field(default_factory=dict)
+    parameters: FrozenParameters = Field(default_factory=lambda: MappingProxyType({}))
     rationale: str = Field(min_length=1)
     created_at: datetime = Field(default_factory=_utc_now)
 
@@ -64,22 +127,6 @@ class ActionProposal(BaseModel):
             raise ValueError("Field must not be blank or whitespace-only.")
         return cleaned
 
-    @field_validator("parameters")
-    @classmethod
-    def _reject_credential_parameters(
-        cls, value: dict[str, ScalarParameter]
-    ) -> dict[str, ScalarParameter]:
-        for key in value:
-            normalized_key = key.strip().lower()
-            if not normalized_key:
-                raise ValueError("Parameter keys must not be empty.")
-            for forbidden in FORBIDDEN_PARAMETER_SUBSTRINGS:
-                if forbidden in normalized_key:
-                    raise ValueError(
-                        f"Credential or secret parameter '{key}' is prohibited by safety policy."
-                    )
-        return value
-
     def payload_fingerprint(self) -> str:
         """Compute a deterministic SHA-256 fingerprint binding approval to payload fields."""
         canonical = json.dumps(
@@ -89,7 +136,7 @@ class ActionProposal(BaseModel):
                 "step_number": self.step_number,
                 "action_type": self.action_type.value,
                 "target_app": self.target_app,
-                "parameters": self.parameters,
+                "parameters": _to_plain_json_data(self.parameters),
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -127,6 +174,7 @@ class StepOutcomeStatus(StrEnum):
 
     EXECUTED_MOCK = "executed_mock"
     BLOCKED_VALIDATION = "blocked_validation"
+    BLOCKED_STEP_MISMATCH = "blocked_step_mismatch"
     BLOCKED_UNAPPROVED = "blocked_unapproved"
     BLOCKED_EMERGENCY_STOP = "blocked_emergency_stop"
     BLOCKED_STEP_LIMIT = "blocked_step_limit"

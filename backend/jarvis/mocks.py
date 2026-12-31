@@ -23,7 +23,6 @@ from jarvis.schemas import (
     ApprovalDecision,
     ApprovalStatus,
     MockExecutionRecord,
-    ScalarParameter,
     StepOutcomeStatus,
 )
 
@@ -40,7 +39,7 @@ class MockProposalGenerator:
         *,
         action_type: ActionType = ActionType.FOCUS_APP,
         target_app: str = "Notes",
-        parameters: dict[str, ScalarParameter] | None = None,
+        parameters: Mapping[str, Any] | None = None,
         rationale: str = "Mocked low-risk proposal for Milestone 1 verification.",
     ) -> ActionProposal:
         """Create the next sequential validated `ActionProposal`."""
@@ -59,6 +58,10 @@ class MockProposalGenerator:
 class MockApprovalGate:
     """Testing-only mocked approval gate for Milestone 1 (default-deny).
 
+    Scripted decisions are bound to the exact `(proposal_id, proposal_fingerprint)`
+    pair and consumed upon approval so approvals cannot be applied to mutated
+    payloads or replayed across multiple steps.
+
     NOTE: This is NOT the Milestone 4 permission engine. It exists solely to test
     mandatory validation and approval-gate wiring in M1 without interactive prompts
     or real desktop side effects.
@@ -68,41 +71,63 @@ class MockApprovalGate:
         self,
         reviewer: Callable[[ActionProposal], ApprovalStatus | bool] | None = None,
     ) -> None:
-        self._scripted_decisions: dict[str, tuple[ApprovalStatus, str]] = {}
+        self._scripted_decisions: dict[tuple[str, str], tuple[ApprovalStatus, str]] = {}
         self._reviewer = reviewer
         self.evaluated_proposals: list[ActionProposal] = []
 
+    @staticmethod
+    def _decision_key(proposal: ActionProposal) -> tuple[str, str]:
+        if not isinstance(proposal, ActionProposal):
+            raise TypeError("Scripted mock approvals must be bound to an ActionProposal.")
+        return (proposal.proposal_id, proposal.payload_fingerprint())
+
     def set_decision(
         self,
-        proposal_id: str,
+        proposal: ActionProposal,
         status: ApprovalStatus,
         reason: str = "",
     ) -> None:
-        """Pre-register an approval, denial, or expiration outcome for `proposal_id`."""
-        self._scripted_decisions[proposal_id] = (status, reason)
+        """Pre-register a fingerprint-bound decision for the exact `proposal`."""
+        self._scripted_decisions[self._decision_key(proposal)] = (status, reason)
 
-    def approve(self, proposal_id: str, reason: str = "Mock approval granted in test.") -> None:
-        """Convenience helper to pre-approve `proposal_id` in tests."""
-        self.set_decision(proposal_id, ApprovalStatus.APPROVED, reason)
+    def approve(
+        self,
+        proposal: ActionProposal,
+        reason: str = "Mock approval granted in test.",
+    ) -> None:
+        """Convenience helper to pre-approve the exact `proposal` fingerprint in tests."""
+        self.set_decision(proposal, ApprovalStatus.APPROVED, reason)
 
-    def deny(self, proposal_id: str, reason: str = "Mock approval denied in test.") -> None:
-        """Convenience helper to pre-deny `proposal_id` in tests."""
-        self.set_decision(proposal_id, ApprovalStatus.DENIED, reason)
+    def deny(
+        self,
+        proposal: ActionProposal,
+        reason: str = "Mock approval denied in test.",
+    ) -> None:
+        """Convenience helper to pre-deny the exact `proposal` fingerprint in tests."""
+        self.set_decision(proposal, ApprovalStatus.DENIED, reason)
 
-    def expire(self, proposal_id: str, reason: str = "Mock approval timed out in test.") -> None:
-        """Convenience helper to mark `proposal_id` expired in tests."""
-        self.set_decision(proposal_id, ApprovalStatus.EXPIRED, reason)
+    def expire(
+        self,
+        proposal: ActionProposal,
+        reason: str = "Mock approval timed out in test.",
+    ) -> None:
+        """Convenience helper to mark the exact `proposal` expired in tests."""
+        self.set_decision(proposal, ApprovalStatus.EXPIRED, reason)
 
     def request_approval(self, proposal: ActionProposal) -> ApprovalDecision:
-        """Evaluate `proposal` against scripted decisions, defaulting to DENIED."""
+        """Evaluate `proposal` against fingerprint-bound scripted decisions, defaulting to DENIED."""
         if not isinstance(proposal, ActionProposal):
             raise TypeError("MockApprovalGate requires a validated ActionProposal instance.")
 
         self.evaluated_proposals.append(proposal)
         fingerprint = proposal.payload_fingerprint()
+        key = (proposal.proposal_id, fingerprint)
 
-        if proposal.proposal_id in self._scripted_decisions:
-            status, reason = self._scripted_decisions[proposal.proposal_id]
+        if key in self._scripted_decisions:
+            status, reason = self._scripted_decisions[key]
+            # Single-use approval: consume approved scripted decision to prevent reuse.
+            if status == ApprovalStatus.APPROVED:
+                del self._scripted_decisions[key]
             return ApprovalDecision(
                 proposal_id=proposal.proposal_id,
                 proposal_fingerprint=fingerprint,
@@ -129,15 +154,19 @@ class MockApprovalGate:
             proposal_id=proposal.proposal_id,
             proposal_fingerprint=fingerprint,
             status=ApprovalStatus.DENIED,
-            reason="Default deny: no explicit approval configured in MockApprovalGate.",
+            reason=(
+                "Default deny: no explicit fingerprint-matched approval configured "
+                "in MockApprovalGate."
+            ),
         )
 
 
 class MockDesktopExecutor:
-    """In-memory mocked executor that enforces approval verification and performs zero OS actions."""
+    """In-memory mocked executor that enforces single-use approval verification and zero OS actions."""
 
     def __init__(self) -> None:
         self.executed_proposals: list[ActionProposal] = []
+        self._consumed_approvals: set[tuple[str, str]] = set()
 
     def execute_approved(
         self,
@@ -146,7 +175,7 @@ class MockDesktopExecutor:
         *,
         emergency_stop: bool = False,
     ) -> MockExecutionRecord:
-        """Record a mocked execution only if `proposal` and `decision` are valid and approved."""
+        """Record a mocked execution only if `proposal` and `decision` are valid, approved, and unused."""
         if emergency_stop:
             raise PermissionError("Emergency stop is active; execution is prohibited.")
         if not isinstance(proposal, ActionProposal):
@@ -161,11 +190,20 @@ class MockDesktopExecutor:
             raise PermissionError(
                 "ApprovalDecision proposal_id does not match ActionProposal proposal_id."
             )
-        if decision.proposal_fingerprint != proposal.payload_fingerprint():
+        expected_fingerprint = proposal.payload_fingerprint()
+        if decision.proposal_fingerprint != expected_fingerprint:
             raise PermissionError(
-                "ApprovalDecision fingerprint mismatch; proposal payload was altered after approval."
+                "ApprovalDecision fingerprint mismatch; proposal payload does not match approval."
             )
 
+        approval_key = (decision.proposal_id, decision.proposal_fingerprint)
+        if approval_key in self._consumed_approvals:
+            raise PermissionError(
+                f"Approval for proposal '{proposal.proposal_id}' has already been consumed; "
+                "approval reuse is prohibited."
+            )
+
+        self._consumed_approvals.add(approval_key)
         self.executed_proposals.append(proposal)
         return MockExecutionRecord(
             task_id=proposal.task_id,
@@ -181,7 +219,15 @@ class MockDesktopExecutor:
 
 
 class MockOrchestratorLoop:
-    """Milestone 1 custom loop harness enforcing mandatory validation and mocked approval gating."""
+    """Milestone 1 custom loop harness enforcing consistent step numbers, validation, and gating.
+
+    Step-number contract:
+    - The loop maintains a strict 1-based step counter (`steps_attempted`, `next_step_number`).
+    - Every `run_step` call expects `proposal.step_number == next_step_number`.
+    - Every recorded `MockExecutionRecord.step_number` matches that exact step index.
+    - Out-of-sequence or duplicate step numbers are blocked prior to approval gating.
+    - Emergency stop is checked both before approval and immediately after approval returns.
+    """
 
     def __init__(
         self,
@@ -201,9 +247,34 @@ class MockOrchestratorLoop:
         """Return True if emergency stop has been triggered."""
         return self._emergency_stop
 
+    @property
+    def steps_attempted(self) -> int:
+        """Number of steps processed by the loop so far."""
+        return self._steps_attempted
+
+    @property
+    def next_step_number(self) -> int:
+        """The exact 1-based step number expected by the next `run_step` call."""
+        return self._steps_attempted + 1
+
     def trigger_emergency_stop(self) -> None:
         """Activate emergency stop, halting all subsequent steps immediately."""
         self._emergency_stop = True
+
+    @staticmethod
+    def _extract_ids(
+        candidate: ActionProposal | Mapping[str, Any],
+        fallback_task_id: str,
+    ) -> tuple[str, str | None]:
+        if isinstance(candidate, ActionProposal):
+            return candidate.task_id, candidate.proposal_id
+        if isinstance(candidate, Mapping):
+            raw_task = candidate.get("task_id")
+            raw_prop = candidate.get("proposal_id")
+            task_id = str(raw_task).strip() if raw_task and str(raw_task).strip() else fallback_task_id
+            prop_id = str(raw_prop).strip() if raw_prop and str(raw_prop).strip() else None
+            return task_id, prop_id
+        return fallback_task_id, None
 
     def run_step(
         self,
@@ -211,28 +282,15 @@ class MockOrchestratorLoop:
         *,
         fallback_task_id: str = "unknown-task",
     ) -> MockExecutionRecord:
-        """Run one step through mandatory validation, mocked approval gate, and mocked executor."""
-        next_step_index = self._steps_attempted + 1
+        """Run one step through step-tracking, mandatory validation, mocked approval, and mocked execution."""
+        expected_step = self.next_step_number
+        task_id_hint, proposal_id_hint = self._extract_ids(candidate, fallback_task_id)
 
         if self._emergency_stop:
-            proposal_id = (
-                candidate.proposal_id
-                if isinstance(candidate, ActionProposal)
-                else str(candidate.get("proposal_id"))
-                if isinstance(candidate, Mapping) and candidate.get("proposal_id")
-                else None
-            )
-            task_id = (
-                candidate.task_id
-                if isinstance(candidate, ActionProposal)
-                else str(candidate.get("task_id") or fallback_task_id)
-                if isinstance(candidate, Mapping)
-                else fallback_task_id
-            )
             record = MockExecutionRecord(
-                task_id=task_id,
-                proposal_id=proposal_id,
-                step_number=next_step_index,
+                task_id=task_id_hint,
+                proposal_id=proposal_id_hint,
+                step_number=expected_step,
                 outcome=StepOutcomeStatus.BLOCKED_EMERGENCY_STOP,
                 executed=False,
                 detail="Step blocked: emergency stop is active.",
@@ -240,25 +298,11 @@ class MockOrchestratorLoop:
             self.audit_log.append(record)
             return record
 
-        if next_step_index > self.settings.jarvis_max_steps:
-            proposal_id = (
-                candidate.proposal_id
-                if isinstance(candidate, ActionProposal)
-                else str(candidate.get("proposal_id"))
-                if isinstance(candidate, Mapping) and candidate.get("proposal_id")
-                else None
-            )
-            task_id = (
-                candidate.task_id
-                if isinstance(candidate, ActionProposal)
-                else str(candidate.get("task_id") or fallback_task_id)
-                if isinstance(candidate, Mapping)
-                else fallback_task_id
-            )
+        if expected_step > self.settings.jarvis_max_steps:
             record = MockExecutionRecord(
-                task_id=task_id,
-                proposal_id=proposal_id,
-                step_number=next_step_index,
+                task_id=task_id_hint,
+                proposal_id=proposal_id_hint,
+                step_number=expected_step,
                 outcome=StepOutcomeStatus.BLOCKED_STEP_LIMIT,
                 executed=False,
                 detail=(
@@ -268,7 +312,8 @@ class MockOrchestratorLoop:
             self.audit_log.append(record)
             return record
 
-        self._steps_attempted = next_step_index
+        # Consume this step slot so max_steps bounds malformed/misnumbered retries as well.
+        self._steps_attempted = expected_step
 
         # 1. Mandatory Pydantic validation (ADR-002)
         try:
@@ -278,15 +323,10 @@ class MockOrchestratorLoop:
                 else ActionProposal.model_validate(dict(candidate))
             )
         except (ValidationError, TypeError, ValueError) as exc:
-            raw_task_id = (
-                str(candidate.get("task_id") or fallback_task_id)
-                if isinstance(candidate, Mapping)
-                else fallback_task_id
-            )
             record = MockExecutionRecord(
-                task_id=raw_task_id,
+                task_id=task_id_hint,
                 proposal_id=None,
-                step_number=self._steps_attempted,
+                step_number=expected_step,
                 outcome=StepOutcomeStatus.BLOCKED_VALIDATION,
                 executed=False,
                 detail=f"Proposal failed mandatory Pydantic validation: {exc.__class__.__name__}.",
@@ -294,13 +334,43 @@ class MockOrchestratorLoop:
             self.audit_log.append(record)
             return record
 
-        # 2. Mandatory approval gate (MockApprovalGate in M1; full permission engine in M4)
+        # 2. Enforce consistent sequential step-number tracking
+        if proposal.step_number != expected_step:
+            record = MockExecutionRecord(
+                task_id=proposal.task_id,
+                proposal_id=proposal.proposal_id,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_STEP_MISMATCH,
+                executed=False,
+                detail=(
+                    f"Proposal step_number mismatch: expected step {expected_step}, "
+                    f"received step {proposal.step_number}."
+                ),
+            )
+            self.audit_log.append(record)
+            return record
+
+        # 3. Mandatory approval gate (MockApprovalGate in M1; full permission engine in M4)
         decision = self.approval_gate.request_approval(proposal)
+
+        # Re-check emergency stop immediately after approval returns (handles stop during approval).
+        if self._emergency_stop:
+            record = MockExecutionRecord(
+                task_id=proposal.task_id,
+                proposal_id=proposal.proposal_id,
+                step_number=expected_step,
+                outcome=StepOutcomeStatus.BLOCKED_EMERGENCY_STOP,
+                executed=False,
+                detail="Step blocked: emergency stop was triggered during approval.",
+            )
+            self.audit_log.append(record)
+            return record
+
         if not decision.is_approved:
             record = MockExecutionRecord(
                 task_id=proposal.task_id,
                 proposal_id=proposal.proposal_id,
-                step_number=proposal.step_number,
+                step_number=expected_step,
                 outcome=StepOutcomeStatus.BLOCKED_UNAPPROVED,
                 executed=False,
                 detail=(
@@ -311,7 +381,7 @@ class MockOrchestratorLoop:
             self.audit_log.append(record)
             return record
 
-        # 3. Mocked execution only (no real desktop control in M1)
+        # 4. Mocked execution only (no real desktop control in M1)
         record = self.executor.execute_approved(
             proposal,
             decision,
