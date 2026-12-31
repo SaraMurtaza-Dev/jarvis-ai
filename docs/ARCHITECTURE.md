@@ -48,13 +48,22 @@ jarvis-ai/
 │       └── perception/
 │           ├── __init__.py   # Screen perception exports
 │           └── capture.py    # Read-only mss/Pillow capturer, Retina metadata & retention (M3)
+│       └── safety/
+│           ├── __init__.py   # Safety engine exports (M4)
+│           ├── emergency.py  # Permanently latched per-session EmergencyStopController
+│           ├── redaction.py  # Deterministic SensitiveDataRedactor
+│           ├── limits.py     # Step, task-time, and sliding-window rate ExecutionLimiter
+│           ├── consent.py    # Separated local-capture vs. Gemini-upload ConsentManager
+│           ├── policy.py     # Independent default-deny PermissionEngine & risk tiers
+│           ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
+│           └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit and integration tests
+├── tests/                    # Pytest unit, integration, and M4 safety acceptance tests
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).

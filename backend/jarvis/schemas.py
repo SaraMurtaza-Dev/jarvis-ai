@@ -153,7 +153,11 @@ class ApprovalStatus(StrEnum):
 
 
 class ApprovalDecision(BaseModel):
-    """Immutable decision record produced by an approval gate for a specific proposal."""
+    """Immutable decision record produced by an approval gate for a specific proposal.
+
+    In M4+, approvals are bound to `(session_id, task_id, proposal_id, step_number,
+    proposal_fingerprint)` and carry an explicit `expires_at` deadline.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -162,11 +166,35 @@ class ApprovalDecision(BaseModel):
     status: ApprovalStatus
     reason: str = ""
     decided_at: datetime = Field(default_factory=_utc_now)
+    task_id: str | None = None
+    session_id: str | None = None
+    step_number: int | None = Field(default=None, ge=1)
+    expires_at: datetime | None = None
+    risk_tier: str | None = None
 
     @property
     def is_approved(self) -> bool:
         """Return True strictly when status is APPROVED."""
         return self.status == ApprovalStatus.APPROVED
+
+    def is_expired(self, *, now: datetime | None = None) -> bool:
+        """Return True if marked EXPIRED or past `expires_at`."""
+        if self.status == ApprovalStatus.EXPIRED:
+            return True
+        if self.expires_at is None:
+            return False
+        current = now or _utc_now()
+        return current >= self.expires_at
+
+    def binding_key(self) -> tuple[str | None, str | None, str, int | None, str]:
+        """Return the 5-tuple binding key preventing cross-task or cross-session reuse."""
+        return (
+            self.session_id,
+            self.task_id,
+            self.proposal_id,
+            self.step_number,
+            self.proposal_fingerprint,
+        )
 
 
 class StepOutcomeStatus(StrEnum):
@@ -174,6 +202,9 @@ class StepOutcomeStatus(StrEnum):
 
     EXECUTED_MOCK = "executed_mock"
     BLOCKED_VALIDATION = "blocked_validation"
+    BLOCKED_POLICY = "blocked_policy"
+    BLOCKED_CONSENT = "blocked_consent"
+    BLOCKED_RATE_OR_TIME_LIMIT = "blocked_rate_or_time_limit"
     BLOCKED_MODEL_ERROR = "blocked_model_error"
     BLOCKED_STEP_MISMATCH = "blocked_step_mismatch"
     BLOCKED_UNAPPROVED = "blocked_unapproved"

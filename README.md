@@ -18,7 +18,12 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
   * **Explicit user consent required before screen capture**: requires both macOS Screen Recording OS authorization and explicit user task/session consent
   * Task-scoped `CaptureRegion` cropping, explicit separation of logical points vs. native captured pixels (`original_pixel_*`) vs. resized encoded pixels (`encoded_pixel_*`, `was_resized`) in `DisplayMetadata`, and direct `CapturedFrame.to_visual_context()` handoff to `M2`
   * Privacy-by-default in-memory capture (`persist=False`) with automatic `.screenshot.*` retention cleanup on application startup (`cleanup_expired_screenshots_on_startup` / `MssScreenCapturer.__init__`) and on persist
-* **M4 — Safety Engine**: Next *(implementation plan under review; no real desktop control until `M4` passes)*
+* **M4 — Safety Engine**: Complete & approved *(77 passing tests; mock-only execution boundary verified)*
+  * Independent default-deny `PermissionEngine` (`backend/jarvis/safety/policy.py`) classifying `click` and `type_text` as higher-risk (`ELEVATED`), enforcing allowlist intersections, blocking sensitive apps, and hard-denying suspected credential-entry proposals
+  * `TerminalApprovalGate` (`backend/jarvis/safety/approval.py`) with stricter `'yes'` confirmation for higher-risk actions, non-interfering `select`-based timeout and emergency-stop polling, and 5-tuple approval binding (`session_id`, `task_id`, `proposal_id`, `step_number`, `payload_fingerprint`) with `expires_at`
+  * Separated `ConsentScope.LOCAL_SCREEN_CAPTURE` and `ConsentScope.SEND_VISUAL_TO_GEMINI` (`backend/jarvis/safety/consent.py`)
+  * `ExecutionLimiter` (step, task wall-clock time, and sliding-window rate limits), `SensitiveDataRedactor`, permanently latched per-session `EmergencyStopController`, and `SafeMockOrchestrator` backed strictly by `MockDesktopExecutor`
+* **M5 — Desktop Control**: Next *(implementation plan under review; no real desktop control enabled yet)*
 
 ---
 
@@ -26,10 +31,10 @@ JARVIS AI is a **local-first, human-supervised AI desktop assistant for macOS**.
 
 ```text
 jarvis-ai/
-├── backend/jarvis/   # Python runtime: config, schemas, model (M2), perception (M3), test mocks
+├── backend/jarvis/   # Python runtime: config, schemas, model (M2), perception (M3), safety (M4), mocks
 ├── frontend/         # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/             # Blueprint v2.1 (canonical), ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/            # Pytest unit and integration tests for config, schemas, gating, Gemini, perception
+├── tests/            # Pytest unit, integration, and M4 safety acceptance tests
 ├── pyproject.toml    # uv project metadata and dependencies
 ├── .env.example      # Safe environment template (never commit real secrets)
 ├── .gitignore        # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs

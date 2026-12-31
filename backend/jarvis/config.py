@@ -46,7 +46,9 @@ class JarvisSettings(BaseSettings):
 
     jarvis_max_steps: int = Field(default=10, ge=1, le=100)
     jarvis_step_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    jarvis_task_timeout_seconds: int = Field(default=300, ge=1, le=3600)
     jarvis_approval_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    jarvis_max_actions_per_minute: int = Field(default=20, ge=1, le=120)
 
     jarvis_sqlite_db_path: Path = Path("data/jarvis.db")
     jarvis_screenshot_dir: Path = Path("data/screenshots")
@@ -123,7 +125,9 @@ class JarvisSettings(BaseSettings):
             "jarvis_allowed_apps": list(self.jarvis_allowed_apps),
             "jarvis_max_steps": self.jarvis_max_steps,
             "jarvis_step_timeout_seconds": self.jarvis_step_timeout_seconds,
+            "jarvis_task_timeout_seconds": self.jarvis_task_timeout_seconds,
             "jarvis_approval_timeout_seconds": self.jarvis_approval_timeout_seconds,
+            "jarvis_max_actions_per_minute": self.jarvis_max_actions_per_minute,
             "jarvis_sqlite_db_path": str(self.jarvis_sqlite_db_path),
             "jarvis_screenshot_dir": str(self.jarvis_screenshot_dir),
             "jarvis_screenshot_retention_seconds": self.jarvis_screenshot_retention_seconds,

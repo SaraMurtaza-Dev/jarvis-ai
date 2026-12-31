@@ -21,15 +21,15 @@ Milestones follow a strict safety-first sequence (`ADR-005`). Each milestone req
 * **Scope**: Read-only macOS screenshot capture via `mss` + Pillow (`MssScreenCapturer`) requiring explicit user consent before capture; `DisplayMetadata` explicitly distinguishing logical coordinates, native captured pixel dimensions (`original_pixel_*`), and resized encoded pixel dimensions (`encoded_pixel_*`, `was_resized`); task-scoped `CaptureRegion` cropping so images sent to Gemini are limited strictly to the context needed for the task; in-memory capture by default (`persist=False`) with automatic `.screenshot.*` retention cleanup on application startup and on persist.
 * **Status**: Completed, local-capture verified (not sent to Gemini), and approved (66 passing tests).
 
-### M4 — Safety Engine *(Next — Implementation Plan Under Review; Hard Gate Before M5)*
-* **Scope**: Full independent default-deny permission engine; terminal `y/n` approval prompts with timeouts; application allowlists; step/rate/time limits; credential and consequential-action blocking; log redaction; immediate emergency stop mechanism.
-* **Acceptance Criteria**: Full `M4` safety acceptance test suite passes, verifying mandatory validation/approval checks, prompt-injection resistance against untrusted screen instructions, timeout/rejection blocking, and emergency stop halting. **Real desktop control (`M5`) cannot begin until `M4` passes.**
+### M4 — Safety Engine *(Completed & Approved — Hard Gate Before M5)*
+* **Scope**: Independent default-deny `PermissionEngine` treating `click` and `type_text` as higher-risk (`ELEVATED`) and hard-denying suspected credential-entry proposals; `TerminalApprovalGate` with non-interfering timeout/emergency-stop polling and 5-tuple binding (`session_id`, `task_id`, `proposal_id`, `step_number`, `payload_fingerprint`) plus `expires_at`; separated `LOCAL_SCREEN_CAPTURE` and `SEND_VISUAL_TO_GEMINI` consents; `ExecutionLimiter` (step, task-time, rate limits); `SensitiveDataRedactor`; permanently latched per-session `EmergencyStopController`; `SafeMockOrchestrator` paired strictly with `MockDesktopExecutor`.
+* **Status**: Completed and approved (**77 passing tests**; mock-only execution boundary verified with zero real desktop control).
 
 ---
 
 ## Phase 2 — Supervised Execution & Planning (`M5`–`M8`)
 
-* **M5 — Desktop Control**: `PyAutoGUI` executor restricted exclusively to actions carrying valid `M4` approval tokens within allowlisted macOS apps.
+* **M5 — Desktop Control** *(Next — Implementation Plan Under Review)*: `PyAutoGUI` executor restricted exclusively to actions carrying valid, unexpired, single-use `M4` 5-tuple approvals within allowlisted macOS apps.
 * **M6 — Execution Loop**: End-to-end single-agent custom orchestration loop (`observe → propose → validate → approve → act → verify`) with empirical latency/cost telemetry.
 * **M7 — Planning**: Bounded multi-step plan proposals (Level 2 opt-in); evaluate multi-agent concepts only if justified after single-agent stability.
 * **M8 — Memory**: Local `SQLite` persistence for task runs, session state, and redacted audit logs with retention enforcement.

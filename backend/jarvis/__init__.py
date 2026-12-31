@@ -1,10 +1,9 @@
 """JARVIS AI — Local-first, human-supervised AI desktop assistant runtime.
 
-Milestone 1–3 scope: Pydantic configuration validation, strict action/approval
+Milestone 1–4 scope: Pydantic configuration validation, strict action/approval
 contracts, provider-neutral Gemini model adapter, read-only `mss` screen
-perception with retention controls, and testing-only mocked approval gate and
-mocked executor. No full permission engine (`M4`) or real desktop control (`M5`)
-is enabled yet.
+perception, and the full M4 Safety Engine paired strictly with mocked execution
+(`MockDesktopExecutor`). No real desktop control (`M5`) is enabled yet.
 """
 
 from jarvis.config import JarvisSettings, load_settings
@@ -37,6 +36,28 @@ from jarvis.perception import (
     ScreenPermissionError,
     cleanup_expired_screenshots_on_startup,
 )
+from jarvis.safety import (
+    BLOCKED_SENSITIVE_APPS,
+    REDACTED_PLACEHOLDER,
+    ActionRiskTier,
+    ConsentedModelProvider,
+    ConsentedScreenCapturer,
+    ConsentError,
+    ConsentManager,
+    ConsentRecord,
+    ConsentScope,
+    EmergencyStopController,
+    ExecutionLimiter,
+    LimitCheckResult,
+    LocalScreenConsentError,
+    PermissionEngine,
+    PolicyEvaluation,
+    SafeMockOrchestrator,
+    SensitiveDataRedactor,
+    TerminalApprovalGate,
+    VisualTransmissionConsentError,
+    classify_action_risk,
+)
 from jarvis.schemas import (
     ActionProposal,
     ActionType,
@@ -46,19 +67,32 @@ from jarvis.schemas import (
     StepOutcomeStatus,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
+    "BLOCKED_SENSITIVE_APPS",
+    "REDACTED_PLACEHOLDER",
     "ActionProposal",
+    "ActionRiskTier",
     "ActionType",
     "ApprovalDecision",
     "ApprovalStatus",
     "CaptureRegion",
     "CapturedFrame",
+    "ConsentError",
+    "ConsentManager",
+    "ConsentRecord",
+    "ConsentScope",
+    "ConsentedModelProvider",
+    "ConsentedScreenCapturer",
     "DisplayMetadata",
+    "EmergencyStopController",
+    "ExecutionLimiter",
     "GeminiModelProvider",
     "InvalidCaptureRegionError",
     "JarvisSettings",
+    "LimitCheckResult",
+    "LocalScreenConsentError",
     "MockApprovalGate",
     "MockDesktopExecutor",
     "MockExecutionRecord",
@@ -71,14 +105,21 @@ __all__ = [
     "ModelResponseValidationError",
     "ModelTimeoutError",
     "MssScreenCapturer",
+    "PermissionEngine",
+    "PolicyEvaluation",
     "ProposalRequest",
+    "SafeMockOrchestrator",
     "ScreenCapturer",
     "ScreenPerceptionError",
     "ScreenPermissionError",
+    "SensitiveDataRedactor",
     "StepOutcomeStatus",
+    "TerminalApprovalGate",
     "TokenUsage",
     "VisualContext",
+    "VisualTransmissionConsentError",
     "__version__",
+    "classify_action_risk",
     "cleanup_expired_screenshots_on_startup",
     "load_settings",
 ]

@@ -12,6 +12,8 @@ IMPORTANT SCOPE BOUNDARIES (Blueprint v2.1 / ADR-002 / ADR-005):
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from datetime import datetime
+import threading
 from typing import Any
 
 from pydantic import ValidationError
@@ -169,11 +171,15 @@ class MockApprovalGate:
 
 
 class MockDesktopExecutor:
-    """In-memory mocked executor that enforces single-use approval verification and zero OS actions."""
+    """Thread-safe in-memory mocked executor enforcing single-use approval verification and zero OS actions."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.executed_proposals: list[ActionProposal] = []
         self._consumed_approvals: set[tuple[str, str]] = set()
+        self._consumed_full_bindings: set[tuple[str | None, str | None, str, int | None, str]] = (
+            set()
+        )
 
     def execute_approved(
         self,
@@ -181,9 +187,13 @@ class MockDesktopExecutor:
         decision: ApprovalDecision,
         *,
         emergency_stop: bool = False,
+        emergency_stop_check: Callable[[], bool] | None = None,
+        session_id: str | None = None,
+        now: datetime | None = None,
+        require_full_binding: bool = False,
     ) -> MockExecutionRecord:
-        """Record a mocked execution only if `proposal` and `decision` are valid, approved, and unused."""
-        if emergency_stop:
+        """Record a mocked execution only if `proposal` and `decision` are valid, approved, unexpired, and unused."""
+        if emergency_stop or (emergency_stop_check is not None and emergency_stop_check()):
             raise PermissionError("Emergency stop is active; execution is prohibited.")
         if not isinstance(proposal, ActionProposal):
             raise TypeError("Executor requires a Pydantic-validated ActionProposal.")
@@ -192,6 +202,10 @@ class MockDesktopExecutor:
         if not decision.is_approved:
             raise PermissionError(
                 f"Proposal '{proposal.proposal_id}' is not approved (status={decision.status})."
+            )
+        if decision.is_expired(now=now):
+            raise PermissionError(
+                f"Approval for proposal '{proposal.proposal_id}' has expired."
             )
         if decision.proposal_id != proposal.proposal_id:
             raise PermissionError(
@@ -203,15 +217,48 @@ class MockDesktopExecutor:
                 "ApprovalDecision fingerprint mismatch; proposal payload does not match approval."
             )
 
-        approval_key = (decision.proposal_id, decision.proposal_fingerprint)
-        if approval_key in self._consumed_approvals:
-            raise PermissionError(
-                f"Approval for proposal '{proposal.proposal_id}' has already been consumed; "
-                "approval reuse is prohibited."
-            )
+        if require_full_binding:
+            if not session_id or not decision.session_id:
+                raise PermissionError("ApprovalDecision must be bound to an active session_id.")
+            if not decision.task_id:
+                raise PermissionError("ApprovalDecision must be bound to a task_id.")
+            if decision.step_number is None:
+                raise PermissionError("ApprovalDecision must be bound to a step_number.")
 
-        self._consumed_approvals.add(approval_key)
-        self.executed_proposals.append(proposal)
+        if decision.task_id is not None and decision.task_id != proposal.task_id:
+            raise PermissionError(
+                "ApprovalDecision task_id does not match ActionProposal task_id; "
+                "cross-task approval reuse is prohibited."
+            )
+        if decision.step_number is not None and decision.step_number != proposal.step_number:
+            raise PermissionError(
+                "ApprovalDecision step_number does not match ActionProposal step_number."
+            )
+        if session_id is not None and decision.session_id is not None:
+            if decision.session_id != session_id:
+                raise PermissionError(
+                    "ApprovalDecision session_id does not match active session; "
+                    "cross-session approval reuse is prohibited."
+                )
+        elif session_id is not None and decision.session_id is None and require_full_binding:
+            raise PermissionError("ApprovalDecision is missing session_id binding.")
+
+        approval_key = (decision.proposal_id, decision.proposal_fingerprint)
+        full_key = decision.binding_key()
+
+        with self._lock:
+            # Final immediate emergency-stop check inside the critical section before execution.
+            if emergency_stop or (emergency_stop_check is not None and emergency_stop_check()):
+                raise PermissionError("Emergency stop is active; execution is prohibited.")
+            if approval_key in self._consumed_approvals or full_key in self._consumed_full_bindings:
+                raise PermissionError(
+                    f"Approval for proposal '{proposal.proposal_id}' has already been consumed; "
+                    "approval reuse is prohibited."
+                )
+            self._consumed_approvals.add(approval_key)
+            self._consumed_full_bindings.add(full_key)
+            self.executed_proposals.append(proposal)
+
         return MockExecutionRecord(
             task_id=proposal.task_id,
             proposal_id=proposal.proposal_id,
