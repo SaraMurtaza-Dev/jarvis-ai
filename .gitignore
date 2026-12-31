@@ -1,0 +1,55 @@
+# Environment & Secrets (NEVER commit real credentials)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*secret*.json
+
+# Local Databases & Runtime Data
+data/
+logs/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Captured Screenshots & Media Artifacts
+screenshots/
+captures/
+*.screenshot.png
+*.screenshot.jpg
+*.screenshot.webp
+
+# Python & uv
+.venv/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Frontend (reserved for M10)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# macOS & Editor
+.DS_Store
+.AppleDouble
+.LSOverride
+.idea/
+.vscode/

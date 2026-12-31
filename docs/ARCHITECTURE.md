@@ -1,0 +1,49 @@
+# System Architecture — JARVIS AI
+
+> Canonical specification: [BLUEPRINT.md](BLUEPRINT.md) (Version 2.1) | Decisions: [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md)
+
+## 1. High-Level Control Flow
+
+```mermaid
+flowchart TD
+    User["User (CLI / Later Dashboard)"] -->|"Task + Allowed Scope"| Orch["Custom Task Orchestrator"]
+    Orch -->|"Capture Task-Scoped Context (M3)"| Perc["Screen Perception (mss)"]
+    Perc -->|"Scoped Image + Task Prompt"| Model["Gemini Adapter (google-genai, M2)"]
+    Model -->|"Raw Candidate Output"| Schema["Pydantic ActionProposal Validation"]
+    Schema -->|"Validated Proposal"| Perm["Permission Engine & Human Approval (M4)"]
+    Perm -->|"Denied / Timeout / Emergency Stop"| Audit["Redacted Audit Log (SQLite, M8)"]
+    Perm -->|"Explicitly Approved"| Exec["Approved Desktop Executor (PyAutoGUI, M5)"]
+    Exec -->|"Outcome Observation"| Audit
+    Audit -->|"Status / Completion / Failure"| Orch
+```
+
+## 2. Architectural Invariants
+
+1. **Custom Single-Agent Loop (`ADR-002`, `ADR-006`)**: A deterministic Python loop coordinates each step (`observe → propose → validate → approve → act → verify`). There is no external agent SDK or implicit auto-tool-execution.
+2. **Mandatory Validation & Approval Gates (`ADR-002`, `ADR-004`)**: Every candidate action must pass Pydantic schema validation, policy verification, and human approval before reaching the executor. Automated `pytest` tests verify that no code path bypasses these checks. Independent permission enforcement reduces prompt-injection risk from untrusted screen content.
+3. **Milestone Gating (`ADR-005`)**:
+   * `M1` implements configuration validation, core schemas, and a **mocked approval gate and mocked executor for testing only**.
+   * `M4` implements the full default-deny permission engine.
+   * `M5` real desktop control (`PyAutoGUI`) **must not be enabled before `M4` passes**.
+4. **Local-First, Not Fully Offline (`ADR-007`)**: Configuration, state, and redacted audit logs remain on the local macOS filesystem (`SQLite`). Outbound network communication is restricted to Gemini API requests, and screen images transmitted to Gemini are limited strictly to the visual context required for the task.
+
+## 3. Package & Directory Layout
+
+```text
+jarvis-ai/
+├── backend/
+│   └── jarvis/
+│       ├── __init__.py   # Package exports & version
+│       ├── config.py     # Pydantic BaseSettings loader & secret redaction
+│       ├── schemas.py    # ActionProposal, ApprovalDecision, audit record contracts
+│       └── mocks.py      # M1 testing-only mocked proposal, approval gate, and loop harness
+├── frontend/             # Reserved placeholder for Next.js dashboard (M10)
+├── docs/                 # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
+├── tests/                # Pytest unit and safety-bypass verification tests
+├── pyproject.toml        # uv Python 3.12+ configuration
+├── .env.example          # Safe environment variable template
+├── .gitignore            # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
+└── README.md             # Quickstart and milestone status
+```
+
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `model/` (`M2`), `perception/` (`M3`), `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
