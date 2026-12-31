@@ -17,7 +17,7 @@ flowchart TD
     Audit -->|"Status / Completion / Failure"| Orch
 ```
 
-> **Current M5 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestone 5. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), and no autonomous desktop execution is enabled.
+> **Current M5/M6 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–6. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -40,6 +40,13 @@ flowchart TD
    * **Capture Geometry & Observed Scale Validation (`Phase 5B`)**: In-memory target captures (`persist=False`, `frame.saved_path is None`) reject monitor mismatches, logical-dimension mismatches, `was_resized=True`, `encoded != original`, non-uniform x/y scaling, and invalid intermediate scales. Only exact `1.0x` logical pixel dimensions or native Retina backing resolution (`display.scale_factor ± 1px`) are accepted, and `last_observed_capture_scale` is derived directly from captured original pixel dimensions divided by logical region dimensions (never copied from the display backing scale).
    * **Dock Provenance (`Phase 5B`)**: `DockState` distinguishes explicit preferences (`explicit`), genuinely absent preferences (`unset`, where macOS defaults `autohide=False`, `magnification=False`, and `orientation="bottom"` are accepted only when corroborated by a matching non-menu-bar Dock inset), and `invalid`/`unreadable` states (which always fail closed).
    * **Residual TOCTOU & CoreGraphics Visibility Limits**: A brief OS-level race window remains between pre-execution revalidation and macOS processing an activation or future input event, and `MacOSTargetStateVerifier`'s bracketed metadata capture (`Query #1 -> In-Memory Capture -> Query #2`, including `DockState` consistency) is a **consistency check, not an atomic OS guarantee** (a transient ABA flicker between queries cannot be ruled out by user-space polling). Even with `DockState` and `visible_frame` containment, CoreGraphics metadata cannot establish per-pixel opacity/hit-test masks, compositor/Accessibility visual overlays (Zoom, VoiceOver, dimming), or intra-window popovers/menus rendered inside the same `window_id`. JARVIS mitigates these risks via hard-disabled `click`/`type_text` in M5, strict single-window / overlay / multi-display / Retina validation, post-activation destination bundle verification, append-only session-shared approval consumption, zero automatic retries, and fail-closed rejection whenever target identity or Dock state is uncertain.
+7. **Deterministic Single-Agent Execution Loop & Sanitized Contracts (`M6`)**:
+   * **Architecture & Lifecycle**: `ExecutionLoopOrchestrator` (`backend/jarvis/orchestrator/loop.py`) coordinates one human-supervised task per run through `PRE_STEP → OBSERVE → PROPOSE → VALIDATE → APPROVE → ACT → VERIFY → TERMINATE`, serialized by a non-blocking per-instance lock and process-wide active `(session_id, task_id)` registry. `ActionType.COMPLETE` is strictly a control-flow transition (policy-validated, human-approved, consumed once in `SessionApprovalLedger`, freshly verified against `pre_snapshot`, and stop-checked) and never invokes `MacOSDesktopExecutor`.
+   * **Target-Bound Approval & Observation Invariants**: `TerminalApprovalGate.request_approval(..., target_snapshot=pre_snapshot)` binds the full `TargetStateSnapshot` onto `ApprovalDecision` (backwards-compatible with M4 callers). Normal desktop actions (`noop`, `wait`, `focus_app`) perform 3 target observations (`OBSERVE`, executor live pre-`ACT` revalidation, post-`ACT` `VERIFY`); `COMPLETE` performs 2 observations (`OBSERVE`, post-`COMPLETE` `VERIFY`) and 0 executor calls.
+   * **Bounded Model Workers & Retry Capability Validation**: Model calls run under a process-wide reservation cap (`MAX_OUTSTANDING_MODEL_WORKERS = 2`) with atomic reservation, exact-once release (including rollback on thread-factory or `worker.start()` failure), worker-`finally` cleanup, and per-call `cancelled` discard of late results (without claiming forced OS socket cancellation of synchronous SDK calls). `ExecutionLoopOrchestrator` defaults to `max_model_retries = 0` and validates provider retry capability via cycle-safe `_get_provider_max_retries()` (using `GeminiModelProvider.max_retries`), rejecting unknown, invalid, or overlapping retry configurations when `max_model_retries > 0`.
+   * **Precedence, Limits & Timing**: Strict terminal precedence is enforced at pre-step, model polling, and stage boundaries: `EMERGENCY_STOP` → `TASK_TIMEOUT` → `MODEL_WORKER_SATURATED` → `MODEL_TIMEOUT` → `RATE_LIMIT_EXCEEDED` → `MAX_STEPS_REACHED`. `max_steps` rejects booleans, non-integers, and values `< 1` and clamps positive integers to `settings.jarvis_max_steps`. Durations and deadlines use monotonic time (`time.monotonic()`); audit timestamps use UTC.
+   * **Sanitized Audit Records & Privacy**: Returned `TaskRunResult`, `LoopStepRecord`, and `LoopAuditEvent` (`backend/jarvis/orchestrator/models.py`, all `extra="forbid"`, `frozen=True`) retain only allowlisted sanitized summaries (`SanitizedTargetSummary`, `SanitizedProposalSummary`, `SanitizedApprovalSummary`, `SanitizedExecutionSummary`) with 12-character hash/fingerprint prefixes and sanitized parameter keys only (never raw parameter values, full 64-character hashes, raw proposals/snapshots/decisions, or raw pixels). Configured `SensitiveDataRedactor.from_settings(settings)` plus default pattern-redaction validators scrub secrets across all free-text fields and exceptions. `ProposalRequest.visual_context` remains `None` by default (`SEND_VISUAL_TO_GEMINI` stays separately consent-gated).
+   * **Current Verification Baseline**: `162 passed` automated mocked `pytest` tests (`REAL_INPUT_ACTIONS_ENABLED = False`, zero live API/desktop automation). Multi-step planning (`M7`), SQLite persistence (`M8`), FastAPI (`M9`), dashboard (`M10`), and future real input automation remain unimplemented future milestones.
 
 ## 3. Package & Directory Layout
 
@@ -67,18 +74,22 @@ jarvis-ai/
 │       │   ├── policy.py     # Independent default-deny PermissionEngine & risk tiers
 │       │   ├── approval.py   # TerminalApprovalGate with timeout, stop polling & 5-tuple binding
 │       │   └── orchestrator.py # SafeMockOrchestrator wired strictly to MockDesktopExecutor
-│       └── executor/
-│           ├── __init__.py       # Desktop executor exports (M5)
-│           ├── base.py           # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
-│           ├── macos.py          # MacOSDesktopExecutor (noop/wait/focus_app), append-only ledger
-│           └── macos_verifier.py # Read-only native ARM64 MacOSTargetStateVerifier (Phase 5B)
+│       ├── executor/
+│       │   ├── __init__.py       # Desktop executor exports (M5)
+│       │   ├── base.py           # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
+│       │   ├── macos.py          # MacOSDesktopExecutor (noop/wait/focus_app), append-only ledger
+│       │   └── macos_verifier.py # Read-only native ARM64 MacOSTargetStateVerifier (Phase 5B)
+│       └── orchestrator/
+│           ├── __init__.py       # Execution loop package exports (M6)
+│           ├── models.py         # Sanitized summaries, LoopAuditEvent, LoopStepRecord, TaskRunResult
+│           └── loop.py           # Deterministic single-agent ExecutionLoopOrchestrator (M6)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit, integration, M4 safety, and mocked M5 executor tests
+├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, and M6 loop tests (162 passed)
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for planning (`M7`), `storage/` (`M8`), and `api/` (`M9`).
