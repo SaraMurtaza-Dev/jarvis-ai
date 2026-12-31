@@ -26,6 +26,10 @@ flowchart TD
    * `M4` implements the full default-deny permission engine.
    * `M5` real desktop control (`PyAutoGUI`) **must not be enabled before `M4` passes**.
 4. **Local-First, Not Fully Offline (`ADR-007`)**: Configuration, state, and redacted audit logs remain on the local macOS filesystem (`SQLite`). Outbound network communication is restricted to Gemini API requests, and screen images transmitted to Gemini are limited strictly to the visual context required for the task.
+5. **Screen Perception Consent, Dimensions & Retention (`ADR-003`)**:
+   * **Explicit user consent** (macOS Screen Recording OS permission plus explicit user task/session consent) is mandatory before capturing screen content.
+   * `DisplayMetadata` explicitly records logical macOS point dimensions (`logical_width`/`logical_height`), native captured pixel dimensions (`original_pixel_width`/`original_pixel_height`), and final encoded pixel dimensions (`encoded_pixel_width`/`encoded_pixel_height`, `was_resized`) so downscaled images never corrupt Retina coordinate scaling.
+   * Expired local `.screenshot.*` files are purged automatically on application startup (`cleanup_expired_screenshots_on_startup` / `MssScreenCapturer.__init__`) as well as on optional local persistence.
 
 ## 3. Package & Directory Layout
 
@@ -37,10 +41,13 @@ jarvis-ai/
 │       ├── config.py         # Pydantic BaseSettings loader & secret redaction
 │       ├── schemas.py        # Deeply immutable ActionProposal, ApprovalDecision, audit records
 │       ├── mocks.py          # Testing-only mocked proposal, approval gate, and loop harness
-│       └── model/
-│           ├── __init__.py   # Model package exports
-│           ├── base.py       # Provider-neutral ModelProvider protocol & contracts (M2)
-│           └── gemini.py     # Official google-genai GeminiModelProvider adapter (M2)
+│       ├── model/
+│       │   ├── __init__.py   # Model package exports
+│       │   ├── base.py       # Provider-neutral ModelProvider protocol & contracts (M2)
+│       │   └── gemini.py     # Official google-genai GeminiModelProvider adapter (M2)
+│       └── perception/
+│           ├── __init__.py   # Screen perception exports
+│           └── capture.py    # Read-only mss/Pillow capturer, Retina metadata & retention (M3)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
 ├── tests/                    # Pytest unit and integration tests
@@ -50,4 +57,4 @@ jarvis-ai/
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `perception/` (`M3`), `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `safety/` (`M4`), `executor/` (`M5`), `orchestrator/` (`M6`–`M7`), `storage/` (`M8`), and `api/` (`M9`).

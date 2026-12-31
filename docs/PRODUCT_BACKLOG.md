@@ -13,15 +13,15 @@ Milestones follow a strict safety-first sequence (`ADR-005`). Each milestone req
 * **Restrictions**: Mocked approval gate is for testing only (full permission engine remains in `M4`). Zero real desktop control, zero mouse/keyboard automation, zero live Gemini API calls.
 * **Status**: Completed and approved (`bc20a70`, 41 passing tests).
 
-### M2 — Gemini Integration *(Current — Awaiting Review Before M3)*
+### M2 — Gemini Integration *(Completed & Approved)*
 * **Scope**: Official `google-genai` adapter (`GeminiModelProvider`) behind the provider-neutral `ModelProvider` protocol; task-scoped multimodal `VisualContext` support; structured JSON parsing into strictly validated `ActionProposal` models; bounded retries, timeout handling, API key redaction, and empirical latency/token telemetry; integration with `MockOrchestratorLoop` + `MockApprovalGate` + `MockDesktopExecutor`.
-* **Restrictions**: Paired strictly with mocked approval gate and mocked executor (no screen capture, no full `M4` permission engine, no real desktop control).
+* **Status**: Completed, live-verified (`gemini-3.5-flash-lite`), and committed (`754fdf1`).
 
-### M3 — Screen Perception *(Pending)*
-* **Scope**: macOS screenshot capture via `mss`; Retina/HiDPI metadata tracking; task-scoped capture so images sent to Gemini are limited strictly to the context needed for the task; minimal local retention and cleanup.
-* **Restrictions**: Read-only screen observation; no desktop control.
+### M3 — Screen Perception *(Completed & Approved)*
+* **Scope**: Read-only macOS screenshot capture via `mss` + Pillow (`MssScreenCapturer`) requiring explicit user consent before capture; `DisplayMetadata` explicitly distinguishing logical coordinates, native captured pixel dimensions (`original_pixel_*`), and resized encoded pixel dimensions (`encoded_pixel_*`, `was_resized`); task-scoped `CaptureRegion` cropping so images sent to Gemini are limited strictly to the context needed for the task; in-memory capture by default (`persist=False`) with automatic `.screenshot.*` retention cleanup on application startup and on persist.
+* **Status**: Completed, local-capture verified (not sent to Gemini), and approved (66 passing tests).
 
-### M4 — Safety Engine *(Hard Gate Before M5)*
+### M4 — Safety Engine *(Next — Implementation Plan Under Review; Hard Gate Before M5)*
 * **Scope**: Full independent default-deny permission engine; terminal `y/n` approval prompts with timeouts; application allowlists; step/rate/time limits; credential and consequential-action blocking; log redaction; immediate emergency stop mechanism.
 * **Acceptance Criteria**: Full `M4` safety acceptance test suite passes, verifying mandatory validation/approval checks, prompt-injection resistance against untrusted screen instructions, timeout/rejection blocking, and emergency stop halting. **Real desktop control (`M5`) cannot begin until `M4` passes.**
 

@@ -14,7 +14,7 @@ JARVIS AI is a Python 3.12+ macOS desktop assistant runtime managed with `uv`. I
 | **FR-02** | Validate every candidate action against strict Pydantic schemas (`ActionProposal`), rejecting unknown fields, blank targets, and credential/password parameters. | `M1` |
 | **FR-03** | Provide a mocked proposal generator and mocked approval gate for isolated testing prior to `M4` permission engine implementation. | `M1` |
 | **FR-04** | Submit task context and task-scoped screen inputs to Gemini and parse structured Pydantic action proposals. | `M2` |
-| **FR-05** | Capture macOS screen context via `mss`, scoping images sent to Gemini strictly to what the active task requires and enforcing local retention limits. | `M3` |
+| **FR-05** | Require explicit user consent before screen capture; capture macOS screen context via `mss`, tracking logical vs. native vs. resized image dimensions, scoping images sent to Gemini strictly to task context, and purging expired local screenshots on startup and persist. | `M3` |
 | **FR-06** | Enforce default-deny policies in an independent permission engine: app allowlists, step limits, timeouts, terminal `y/n` approval, secret blocking, and emergency stop. | `M4` |
 | **FR-07** | Execute explicitly approved desktop actions via `PyAutoGUI` — strictly disabled until all `M4` safety acceptance tests pass. | `M5` |
 | **FR-08** | Run the end-to-end single-agent loop (`observe → propose → validate → approve → act → verify`) and record redacted outcomes. | `M6` |

@@ -1,9 +1,10 @@
 """JARVIS AI — Local-first, human-supervised AI desktop assistant runtime.
 
-Milestone 1–2 scope: Pydantic configuration validation, strict action/approval
-contracts, provider-neutral Gemini model adapter, and testing-only mocked
-approval gate and mocked executor. No screen capture (`M3`), full permission
-engine (`M4`), or real desktop control (`M5`) is enabled yet.
+Milestone 1–3 scope: Pydantic configuration validation, strict action/approval
+contracts, provider-neutral Gemini model adapter, read-only `mss` screen
+perception with retention controls, and testing-only mocked approval gate and
+mocked executor. No full permission engine (`M4`) or real desktop control (`M5`)
+is enabled yet.
 """
 
 from jarvis.config import JarvisSettings, load_settings
@@ -25,6 +26,17 @@ from jarvis.model import (
     TokenUsage,
     VisualContext,
 )
+from jarvis.perception import (
+    CapturedFrame,
+    CaptureRegion,
+    DisplayMetadata,
+    InvalidCaptureRegionError,
+    MssScreenCapturer,
+    ScreenCapturer,
+    ScreenPerceptionError,
+    ScreenPermissionError,
+    cleanup_expired_screenshots_on_startup,
+)
 from jarvis.schemas import (
     ActionProposal,
     ActionType,
@@ -34,14 +46,18 @@ from jarvis.schemas import (
     StepOutcomeStatus,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "ActionProposal",
     "ActionType",
     "ApprovalDecision",
     "ApprovalStatus",
+    "CaptureRegion",
+    "CapturedFrame",
+    "DisplayMetadata",
     "GeminiModelProvider",
+    "InvalidCaptureRegionError",
     "JarvisSettings",
     "MockApprovalGate",
     "MockDesktopExecutor",
@@ -54,10 +70,15 @@ __all__ = [
     "ModelProviderError",
     "ModelResponseValidationError",
     "ModelTimeoutError",
+    "MssScreenCapturer",
     "ProposalRequest",
+    "ScreenCapturer",
+    "ScreenPerceptionError",
+    "ScreenPermissionError",
     "StepOutcomeStatus",
     "TokenUsage",
     "VisualContext",
     "__version__",
+    "cleanup_expired_screenshots_on_startup",
     "load_settings",
 ]
