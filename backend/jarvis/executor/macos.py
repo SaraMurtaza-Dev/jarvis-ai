@@ -63,14 +63,19 @@ MAX_WAIT_SECONDS = 10.0
 _LEDGER_REGISTRY_LOCK = threading.Lock()
 _SESSION_LEDGERS: dict[str, SessionApprovalLedger] = {}
 _GLOBAL_CONSUMED_APPROVALS: set[tuple[str, str]] = set()
+_GLOBAL_CONSUMED_PLANS: set[tuple[str, str]] = set()
 
 
 class SessionApprovalLedger:
     """Append-only, thread-safe approval consumption ledger shared across executor instances.
 
     Cannot be cleared or reset prematurely; also records `(proposal_id, fingerprint)`
-    in a process-wide append-only set so reusing a session ID or spawning concurrent
-    executor instances cannot bypass approval consumption.
+    and `(plan_id, plan_fingerprint)` in process-wide append-only sets so reusing a
+    session ID or spawning concurrent executor instances cannot bypass approval
+    consumption.
+
+    Scope limitation: process-wide in-memory only; does not survive a process restart
+    (persistent SQLite storage is deferred to Milestone 8).
     """
 
     def __init__(self, session_id: str) -> None:
@@ -80,6 +85,8 @@ class SessionApprovalLedger:
         self._consumed_full_bindings: set[tuple[str | None, str | None, str, int | None, str]] = (
             set()
         )
+        self._consumed_plans: set[tuple[str, str]] = set()
+        self._consumed_plan_bindings: set[tuple[str, str, str, str]] = set()
 
     def try_consume(self, decision: ApprovalDecision) -> bool:
         """Atomically record `decision` as consumed; return False if already consumed."""
@@ -107,6 +114,41 @@ class SessionApprovalLedger:
                 self._consumed_approvals.add(approval_key)
                 self._consumed_full_bindings.add(full_key)
                 _GLOBAL_CONSUMED_APPROVALS.add(approval_key)
+
+    def try_consume_plan(self, decision: object) -> bool:
+        """Atomically consume a `PlanApprovalDecision`; return False if already consumed."""
+        from jarvis.planning.models import PlanApprovalDecision
+
+        if not isinstance(decision, PlanApprovalDecision):
+            raise TypeError("try_consume_plan requires a genuine PlanApprovalDecision.")
+        plan_key = (decision.plan_id, decision.plan_fingerprint)
+        full_key = decision.binding_key()
+        with _LEDGER_REGISTRY_LOCK:
+            with self._lock:
+                if (
+                    plan_key in self._consumed_plans
+                    or full_key in self._consumed_plan_bindings
+                    or plan_key in _GLOBAL_CONSUMED_PLANS
+                ):
+                    return False
+                self._consumed_plans.add(plan_key)
+                self._consumed_plan_bindings.add(full_key)
+                _GLOBAL_CONSUMED_PLANS.add(plan_key)
+                return True
+
+    def invalidate_plan(self, decision: object) -> None:
+        """Idempotently mark a `PlanApprovalDecision` as permanently consumed/invalidated."""
+        from jarvis.planning.models import PlanApprovalDecision
+
+        if not isinstance(decision, PlanApprovalDecision):
+            raise TypeError("invalidate_plan requires a genuine PlanApprovalDecision.")
+        plan_key = (decision.plan_id, decision.plan_fingerprint)
+        full_key = decision.binding_key()
+        with _LEDGER_REGISTRY_LOCK:
+            with self._lock:
+                self._consumed_plans.add(plan_key)
+                self._consumed_plan_bindings.add(full_key)
+                _GLOBAL_CONSUMED_PLANS.add(plan_key)
 
 
 def get_session_approval_ledger(session_id: str) -> SessionApprovalLedger:
@@ -540,6 +582,7 @@ class MacOSDesktopExecutor:
                 status=DesktopExecutionStatus.EXECUTED,
                 executed=True,
                 partial=False,
+                verified_destination=frontmost,
                 detail=(
                     f"Focused '{frontmost.app_name}' (bundle={frontmost.bundle_id}, "
                     f"pid={frontmost.pid}, window_id={frontmost.window_id})."

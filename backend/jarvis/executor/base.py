@@ -176,6 +176,7 @@ class DesktopExecutionResult(BaseModel):
     total_chunks: int = Field(default=0, ge=0)
     approval_invalidated: bool = False
     auto_retry_allowed: Literal[False] = False
+    verified_destination: AppIdentity | None = None
     detail: str = ""
     recorded_at: datetime = Field(default_factory=_utc_now)
 

@@ -80,6 +80,7 @@ class TerminalReasonCode(StrEnum):
     MODEL_WORKER_SATURATED = "model_worker_saturated"
     UNEXPECTED_ERROR = "unexpected_error"
     MAX_STEPS_REACHED = "max_steps_reached"
+    PLAN_STEP_LIMIT_EXCEEDED = "plan_step_limit_exceeded"
 
 
 _DEFAULT_REDACTOR = SensitiveDataRedactor()

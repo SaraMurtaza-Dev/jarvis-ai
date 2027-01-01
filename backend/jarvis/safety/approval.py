@@ -9,9 +9,13 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 from jarvis.config import JarvisSettings
+
+if TYPE_CHECKING:
+    from jarvis.planning.models import ActionPlan, PlanApprovalDecision
+    from jarvis.planning.validator import PlanValidationResult
 from jarvis.safety.emergency import EmergencyStopController
 from jarvis.safety.policy import ActionRiskTier, PolicyEvaluation
 from jarvis.safety.redaction import SensitiveDataRedactor
@@ -390,4 +394,146 @@ class TerminalApprovalGate:
                 ApprovalStatus.DENIED,
                 "User denied or provided non-affirmative response.",
                 target_snapshot=target_snapshot,
+            )
+
+    def _build_plan_decision(
+        self,
+        plan: ActionPlan,
+        initial_target_snapshot: TargetStateSnapshot,
+        status: ApprovalStatus,
+        reason: str,
+    ) -> PlanApprovalDecision:
+        from jarvis.planning.models import PlanApprovalDecision
+
+        decided_at = self._clock()
+        expires_at = decided_at + timedelta(seconds=self._timeout_seconds)
+        return PlanApprovalDecision(
+            plan_id=plan.plan_id,
+            plan_fingerprint=plan.plan_fingerprint(),
+            session_id=self._emergency_stop.session_id,
+            task_id=plan.task_id,
+            step_count=len(plan.steps),
+            initial_target_snapshot=initial_target_snapshot,
+            status=status,
+            reason=self._redactor.redact_text(reason),
+            decided_at=decided_at,
+            expires_at=expires_at,
+        )
+
+    def _format_plan_summary(
+        self,
+        plan: ActionPlan,
+        initial_target_snapshot: TargetStateSnapshot,
+    ) -> tuple[str, str]:
+        redacted_summary = self._redactor.redact_text(plan.summary)
+        redacted_title = self._redactor.redact_text(initial_target_snapshot.window_title)
+        lines = [
+            "--- JARVIS Bounded Plan Approval Request [LEVEL 2 OPT-IN] ---",
+            f"Session:     {self._emergency_stop.session_id}",
+            f"Task / Plan: {plan.task_id} / {plan.plan_id} (fp={plan.plan_fingerprint()[:12]})",
+            f"Steps:       {len(plan.steps)}",
+            f"Summary:     {redacted_summary}",
+            f"Target:      {initial_target_snapshot.app_name} ({initial_target_snapshot.bundle_id}, "
+            f"pid={initial_target_snapshot.pid}, win={initial_target_snapshot.window_id}, "
+            f"title={redacted_title!r}, hash={initial_target_snapshot.screen_state_hash[:12]})",
+        ]
+        for step in plan.steps:
+            redacted_params = self._redactor.redact_mapping(step.parameters)
+            redacted_rationale = self._redactor.redact_text(step.rationale)
+            lines.append(
+                f"  Step {step.step_number}: {step.action_type.value} -> {step.target_app} "
+                f"params={json.dumps(redacted_params, sort_keys=True)} "
+                f"({redacted_rationale})"
+            )
+        prompt = "Approve this bounded multi-step plan? Type 'yes' to approve (default deny) [yes/N]: "
+        return "\n".join(lines), prompt
+
+    def request_plan_approval(
+        self,
+        plan: ActionPlan,
+        validation: PlanValidationResult,
+        *,
+        initial_target_snapshot: TargetStateSnapshot,
+    ) -> PlanApprovalDecision:
+        """Prompt the user upfront for explicit Level 2 bounded plan approval (default-deny)."""
+        from jarvis.planning.models import ActionPlan
+        from jarvis.planning.validator import PlanValidationResult
+
+        if not isinstance(plan, ActionPlan):
+            raise TypeError("TerminalApprovalGate.request_plan_approval requires an ActionPlan.")
+        if not isinstance(validation, PlanValidationResult):
+            raise TypeError(
+                "TerminalApprovalGate.request_plan_approval requires a PlanValidationResult."
+            )
+        if not isinstance(initial_target_snapshot, TargetStateSnapshot):
+            raise TypeError(
+                "initial_target_snapshot must be a TargetStateSnapshot for plan approval."
+            )
+
+        with self._prompt_lock:
+            if not validation.allowed:
+                return self._build_plan_decision(
+                    plan,
+                    initial_target_snapshot,
+                    ApprovalStatus.DENIED,
+                    f"Blocked by PlanValidator: {validation.reason}",
+                )
+
+            if self._emergency_stop.is_triggered:
+                return self._build_plan_decision(
+                    plan,
+                    initial_target_snapshot,
+                    ApprovalStatus.DENIED,
+                    "Emergency stop is latched before plan approval prompt.",
+                )
+
+            summary, prompt = self._format_plan_summary(plan, initial_target_snapshot)
+            self._output_fn(summary)
+
+            if self._input_stream is not None:
+                raw_text, early_status, early_reason = self._read_from_selectable_stream(
+                    self._input_stream,
+                    prompt,
+                )
+            elif self._input_fn is not None:
+                raw_text, early_status, early_reason = self._read_from_input_fn(
+                    self._input_fn,
+                    prompt,
+                )
+            else:
+                raw_text, early_status, early_reason = self._read_from_selectable_stream(
+                    sys.stdin,
+                    prompt,
+                )
+
+            if early_status is not None:
+                return self._build_plan_decision(
+                    plan,
+                    initial_target_snapshot,
+                    early_status,
+                    early_reason,
+                )
+
+            if self._emergency_stop.is_triggered:
+                return self._build_plan_decision(
+                    plan,
+                    initial_target_snapshot,
+                    ApprovalStatus.DENIED,
+                    "Emergency stop triggered during terminal plan approval prompt.",
+                )
+
+            raw_answer = (raw_text or "").strip().lower()
+            if raw_answer == "yes":
+                return self._build_plan_decision(
+                    plan,
+                    initial_target_snapshot,
+                    ApprovalStatus.APPROVED,
+                    "Explicit 'yes' confirmation granted for bounded multi-step plan.",
+                )
+
+            return self._build_plan_decision(
+                plan,
+                initial_target_snapshot,
+                ApprovalStatus.DENIED,
+                "Bounded plan approval requires explicit 'yes' confirmation; denied.",
             )
