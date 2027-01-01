@@ -36,10 +36,12 @@ def _utc_now() -> datetime:
 
 
 class ConsentScope(StrEnum):
-    """Distinct, non-overlapping consent scopes for visual perception and cloud inference."""
+    """Distinct, non-overlapping consent scopes for visual/audio perception and cloud inference."""
 
     LOCAL_SCREEN_CAPTURE = "local_screen_capture"
     SEND_VISUAL_TO_GEMINI = "send_visual_to_gemini"
+    LOCAL_MICROPHONE_CAPTURE = "local_microphone_capture"
+    SEND_AUDIO_TO_GEMINI = "send_audio_to_gemini"
 
 
 class ConsentError(PermissionError):
@@ -52,6 +54,14 @@ class LocalScreenConsentError(ConsentError):
 
 class VisualTransmissionConsentError(ConsentError):
     """Raised when sending visual data to Gemini is attempted without explicit transmission consent."""
+
+
+class LocalMicrophoneConsentError(ConsentError):
+    """Raised when local microphone capture is attempted without explicit microphone consent."""
+
+
+class AudioTransmissionConsentError(ConsentError):
+    """Raised when sending audio data to Gemini is attempted without explicit audio-upload consent."""
 
 
 class ConsentRecord(BaseModel):
@@ -79,7 +89,9 @@ class ConsentManager:
         self._emergency_stop = emergency_stop
         self._clock = clock
         self._lock = threading.Lock()
+        self._generation = 0
         self._grants: dict[tuple[str, str, ConsentScope], ConsentRecord] = {}
+        self._grant_generations: dict[tuple[str, str, ConsentScope], int] = {}
         self.history: list[ConsentRecord] = []
 
     @property
@@ -107,7 +119,10 @@ class ConsentManager:
             decided_at=self._clock(),
         )
         with self._lock:
-            self._grants[(self.session_id, cleaned_task, scope)] = record
+            self._generation += 1
+            key = (self.session_id, cleaned_task, scope)
+            self._grants[key] = record
+            self._grant_generations[key] = self._generation
             self.history.append(record)
         return record
 
@@ -129,7 +144,9 @@ class ConsentManager:
             decided_at=self._clock(),
         )
         with self._lock:
-            self._grants.pop((self.session_id, cleaned_task, scope), None)
+            key = (self.session_id, cleaned_task, scope)
+            self._grants.pop(key, None)
+            self._grant_generations.pop(key, None)
             self.history.append(record)
         return record
 
@@ -141,6 +158,33 @@ class ConsentManager:
             record = self._grants.get((self.session_id, task_id.strip(), scope))
             return record is not None and record.granted
 
+    def get_grant_generation(self, task_id: str, scope: ConsentScope) -> int | None:
+        """Return the monotonic grant generation for `(session_id, task_id, scope)` if active."""
+        if self._emergency_stop.is_triggered:
+            return None
+        with self._lock:
+            key = (self.session_id, task_id.strip(), scope)
+            record = self._grants.get(key)
+            if record is None or not record.granted:
+                return None
+            return self._grant_generations.get(key)
+
+    def is_grant_generation_active(
+        self,
+        task_id: str,
+        scope: ConsentScope,
+        expected_generation: int,
+    ) -> bool:
+        """Return True strictly if the exact grant generation is still active (ABA-safe)."""
+        if self._emergency_stop.is_triggered:
+            return False
+        with self._lock:
+            key = (self.session_id, task_id.strip(), scope)
+            record = self._grants.get(key)
+            if record is None or not record.granted:
+                return False
+            return self._grant_generations.get(key) == expected_generation
+
     def require_consent(self, task_id: str, scope: ConsentScope) -> None:
         """Assert that `scope` is explicitly granted for `(session_id, task_id)`."""
         self._emergency_stop.assert_not_triggered()
@@ -151,8 +195,18 @@ class ConsentManager:
                 f"Explicit user consent ({scope.value}) is required before local screen capture "
                 f"for task '{task_id}' in session '{self.session_id}'."
             )
-        raise VisualTransmissionConsentError(
-            f"Explicit user consent ({scope.value}) is required before sending visual data "
+        if scope == ConsentScope.SEND_VISUAL_TO_GEMINI:
+            raise VisualTransmissionConsentError(
+                f"Explicit user consent ({scope.value}) is required before sending visual data "
+                f"to Gemini for task '{task_id}' in session '{self.session_id}'."
+            )
+        if scope == ConsentScope.LOCAL_MICROPHONE_CAPTURE:
+            raise LocalMicrophoneConsentError(
+                f"Explicit user consent ({scope.value}) is required before local microphone "
+                f"capture for task '{task_id}' in session '{self.session_id}'."
+            )
+        raise AudioTransmissionConsentError(
+            f"Explicit user consent ({scope.value}) is required before sending audio data "
             f"to Gemini for task '{task_id}' in session '{self.session_id}'."
         )
 

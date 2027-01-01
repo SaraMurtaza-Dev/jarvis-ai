@@ -8,12 +8,14 @@ All desktop execution remains strictly mocked (`MockDesktopExecutor`).
 
 from jarvis.safety.approval import TerminalApprovalGate
 from jarvis.safety.consent import (
+    AudioTransmissionConsentError,
     ConsentedModelProvider,
     ConsentedScreenCapturer,
     ConsentError,
     ConsentManager,
     ConsentRecord,
     ConsentScope,
+    LocalMicrophoneConsentError,
     LocalScreenConsentError,
     VisualTransmissionConsentError,
 )
@@ -33,6 +35,7 @@ __all__ = [
     "BLOCKED_SENSITIVE_APPS",
     "REDACTED_PLACEHOLDER",
     "ActionRiskTier",
+    "AudioTransmissionConsentError",
     "ConsentError",
     "ConsentManager",
     "ConsentRecord",
@@ -42,6 +45,7 @@ __all__ = [
     "EmergencyStopController",
     "ExecutionLimiter",
     "LimitCheckResult",
+    "LocalMicrophoneConsentError",
     "LocalScreenConsentError",
     "PermissionEngine",
     "PolicyEvaluation",
