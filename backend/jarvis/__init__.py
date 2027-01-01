@@ -52,6 +52,7 @@ from jarvis.model import (
 from jarvis.orchestrator import (
     MAX_ALLOWED_MODEL_RETRIES,
     MAX_OUTSTANDING_MODEL_WORKERS,
+    BoundedPlanOrchestrator,
     ExecutionLoopOrchestrator,
     LoopAuditEvent,
     LoopStage,
@@ -139,6 +140,7 @@ __all__ = [
     "ApprovalStatus",
     "AwareUTC",
     "BoundedPlanOptIn",
+    "BoundedPlanOrchestrator",
     "CaptureRegion",
     "CapturedFrame",
     "ConsentError",

@@ -1,4 +1,4 @@
-"""Milestone 6 single-agent execution loop package."""
+"""Milestone 6 & 7 single-agent execution orchestration package."""
 
 from jarvis.orchestrator.loop import (
     MAX_ALLOWED_MODEL_RETRIES,
@@ -18,10 +18,12 @@ from jarvis.orchestrator.models import (
     TaskRunStatus,
     TerminalReasonCode,
 )
+from jarvis.orchestrator.runner import BoundedPlanOrchestrator
 
 __all__ = [
     "MAX_ALLOWED_MODEL_RETRIES",
     "MAX_OUTSTANDING_MODEL_WORKERS",
+    "BoundedPlanOrchestrator",
     "ExecutionLoopOrchestrator",
     "LoopAuditEvent",
     "LoopStage",
