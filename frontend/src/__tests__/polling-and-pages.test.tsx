@@ -12,6 +12,7 @@ import { usePolling } from "@/lib/hooks";
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
   useParams: () => ({ runId: "run-test-1" }),
+  useRouter: () => ({ push: vi.fn() }),
 }));
 
 afterEach(() => {
@@ -291,11 +292,12 @@ describe("Phase 3 Read-Only Dashboard Shell and Pages", () => {
     );
     hp.unmount();
 
-    // Audit History (strictly read-only: no delete or purge controls)
+    // Audit History (renders persisted run and Phase 4C Retention Purge button)
     const ap = render(<AuditHistoryPage />);
     await waitFor(() => expect(screen.getByText("run-test-1")).toBeInTheDocument());
-    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /purge/i })).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Purge Expired Records/i })
+    ).toBeInTheDocument();
     ap.unmount();
 
     // Run Detail

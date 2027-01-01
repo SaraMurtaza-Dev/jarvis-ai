@@ -1,20 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useState } from "react";
 
+import { ConfirmModal } from "@/components/ConfirmModal";
 import {
   DataStateBanner,
   StatusBadge,
   formatUtcTime,
 } from "@/components/StatusBanners";
-import { getRun } from "@/lib/api-client";
+import { JarvisApiError, deleteRun, getRun } from "@/lib/api-client";
 import { usePolling } from "@/lib/hooks";
 
 export default function RunDetailPage() {
   const params = useParams<{ runId: string }>();
+  const router = useRouter();
   const runId = params?.runId ?? "";
+
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<JarvisApiError | null>(null);
 
   const fetchRun = useCallback(
     (signal: AbortSignal) => getRun(runId, signal),
@@ -27,6 +33,30 @@ export default function RunDetailPage() {
   });
 
   const detail = run.data;
+
+  const handleConfirmDelete = async () => {
+    if (!runId || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteRun(runId);
+      setDeleteOpen(false);
+      router.push("/audit");
+    } catch (err) {
+      const apiErr =
+        err instanceof JarvisApiError
+          ? err
+          : new JarvisApiError({
+              status: 0,
+              errorCode: "UNEXPECTED_ERROR",
+              message: "Failed to delete run.",
+            });
+      setDeleteError(apiErr);
+      setDeleteOpen(false);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -42,14 +72,44 @@ export default function RunDetailPage() {
             {runId || "Run Detail"}
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={run.refresh}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-        >
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          {detail && (
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => {
+                setDeleteError(null);
+                setDeleteOpen(true);
+              }}
+              className="rounded-lg border border-rose-700/80 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/70 disabled:opacity-50"
+            >
+              Delete Run
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={run.refresh}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            Refresh
+          </button>
+        </div>
       </div>
+
+      {deleteError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-700/80 bg-rose-950/50 p-4 text-xs text-rose-200"
+        >
+          <span className="font-semibold">
+            {deleteError.isOffline
+              ? "Backend offline"
+              : `Delete run failed (${deleteError.errorCode})`}
+            :
+          </span>{" "}
+          {deleteError.message}
+        </div>
+      )}
 
       {run.status !== "success" && (
         <DataStateBanner
@@ -196,6 +256,23 @@ export default function RunDetailPage() {
           </section>
         </>
       )}
+
+      <ConfirmModal
+        open={deleteOpen}
+        title="Delete Persisted Run"
+        tone="danger"
+        confirmLabel="Confirm Delete Run"
+        busy={deleting}
+        description={
+          <p>
+            Permanently delete run{" "}
+            <span className="font-mono font-semibold text-white">{runId}</span> (and its
+            associated step records and audit events) from local SQLite?
+          </p>
+        }
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setDeleteOpen(false)}
+      />
     </div>
   );
 }

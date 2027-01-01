@@ -2,14 +2,22 @@
 
 import type {
   ApiErrorResponse,
+  ApprovalDecisionAckResponse,
+  ApprovalDecisionRequest,
   AuditEventListResponse,
+  DeleteResponse,
+  EmergencyStopRequest,
+  EmergencyStopResponse,
   HealthResponse,
   LoopStage,
   PendingApprovalsResponse,
+  PurgeResult,
   RunListResponse,
   StoredSessionRecord,
   StoredTaskRunDetail,
+  SubmitTaskRequest,
   TaskRunStatus,
+  TaskStatusResponse,
 } from "@/lib/types";
 
 export class JarvisApiError extends Error {
@@ -188,4 +196,88 @@ export function listAuditEvents(
   if (params.offset !== undefined) qs.set("offset", String(params.offset));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return jarvisFetch<AuditEventListResponse>(`audit-events${suffix}`, { signal });
+}
+
+export function submitTask(
+  request: SubmitTaskRequest,
+  signal?: AbortSignal
+): Promise<TaskStatusResponse> {
+  return jarvisFetch<TaskStatusResponse>("tasks", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function getTaskStatus(
+  taskId: string,
+  signal?: AbortSignal
+): Promise<TaskStatusResponse> {
+  return jarvisFetch<TaskStatusResponse>(
+    `tasks/${encodeURIComponent(taskId.trim())}`,
+    { signal }
+  );
+}
+
+export function submitApprovalDecision(
+  approvalId: string,
+  request: ApprovalDecisionRequest,
+  signal?: AbortSignal
+): Promise<ApprovalDecisionAckResponse> {
+  return jarvisFetch<ApprovalDecisionAckResponse>(
+    `approvals/${encodeURIComponent(approvalId.trim())}`,
+    {
+      method: "POST",
+      body: request,
+      signal,
+    }
+  );
+}
+
+export function triggerEmergencyStop(
+  sessionId: string,
+  request: EmergencyStopRequest = {},
+  signal?: AbortSignal
+): Promise<EmergencyStopResponse> {
+  return jarvisFetch<EmergencyStopResponse>(
+    `sessions/${encodeURIComponent(sessionId.trim())}/emergency-stop`,
+    {
+      method: "POST",
+      body: request,
+      signal,
+    }
+  );
+}
+
+export function deleteRun(
+  runId: string,
+  signal?: AbortSignal
+): Promise<DeleteResponse> {
+  return jarvisFetch<DeleteResponse>(
+    `runs/${encodeURIComponent(runId.trim())}`,
+    {
+      method: "DELETE",
+      signal,
+    }
+  );
+}
+
+export function deleteSession(
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<DeleteResponse> {
+  return jarvisFetch<DeleteResponse>(
+    `sessions/${encodeURIComponent(sessionId.trim())}`,
+    {
+      method: "DELETE",
+      signal,
+    }
+  );
+}
+
+export function purgeRetention(signal?: AbortSignal): Promise<PurgeResult> {
+  return jarvisFetch<PurgeResult>("retention/purge", {
+    method: "POST",
+    signal,
+  });
 }

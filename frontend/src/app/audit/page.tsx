@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useState } from "react";
 
+import { ConfirmModal } from "@/components/ConfirmModal";
 import {
   DataStateBanner,
   StatusBadge,
@@ -10,13 +11,16 @@ import {
 } from "@/components/StatusBanners";
 import {
   JarvisApiError,
+  deleteSession,
   getSession,
   listAuditEvents,
   listRuns,
+  purgeRetention,
 } from "@/lib/api-client";
 import { usePolling } from "@/lib/hooks";
 import type {
   LoopStage,
+  PurgeResult,
   StoredSessionRecord,
   TaskRunStatus,
   UiDataStatus,
@@ -56,11 +60,23 @@ export default function AuditHistoryPage() {
   const [eventSessionFilter, setEventSessionFilter] = useState("");
   const [eventStageFilter, setEventStageFilter] = useState<LoopStage | "">("");
 
-  // Session lookup state (on-demand read-only)
+  // Session lookup state (on-demand)
   const [sessionQuery, setSessionQuery] = useState("");
   const [sessionStatus, setSessionStatus] = useState<UiDataStatus>("empty");
   const [sessionRecord, setSessionRecord] = useState<StoredSessionRecord | null>(null);
   const [sessionError, setSessionError] = useState<JarvisApiError | null>(null);
+
+  // Retention purge modal state
+  const [purgeModalOpen, setPurgeModalOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [purgeResult, setPurgeResult] = useState<PurgeResult | null>(null);
+  const [purgeError, setPurgeError] = useState<JarvisApiError | null>(null);
+
+  // Delete session modal state
+  const [deleteSessionOpen, setDeleteSessionOpen] = useState(false);
+  const [deletingSession, setDeletingSession] = useState(false);
+  const [deletedSessionId, setDeletedSessionId] = useState<string | null>(null);
+  const [deleteSessionError, setDeleteSessionError] = useState<JarvisApiError | null>(null);
 
   const fetchRuns = useCallback(
     (signal: AbortSignal) =>
@@ -107,6 +123,8 @@ export default function AuditHistoryPage() {
   const handleSessionLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = sessionQuery.trim();
+    setDeletedSessionId(null);
+    setDeleteSessionError(null);
     if (!trimmed) {
       setSessionRecord(null);
       setSessionError(null);
@@ -134,17 +152,112 @@ export default function AuditHistoryPage() {
     }
   };
 
+  const handleConfirmPurge = async () => {
+    if (purging) return;
+    setPurging(true);
+    setPurgeError(null);
+    setPurgeResult(null);
+    try {
+      const res = await purgeRetention();
+      setPurgeResult(res);
+      setPurgeModalOpen(false);
+      runs.refresh();
+      events.refresh();
+    } catch (err) {
+      const apiErr =
+        err instanceof JarvisApiError
+          ? err
+          : new JarvisApiError({
+              status: 0,
+              errorCode: "UNEXPECTED_ERROR",
+              message: "Retention purge failed.",
+            });
+      setPurgeError(apiErr);
+      setPurgeModalOpen(false);
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const handleConfirmDeleteSession = async () => {
+    if (!sessionRecord || deletingSession) return;
+    const targetId = sessionRecord.session_id;
+    setDeletingSession(true);
+    setDeleteSessionError(null);
+    try {
+      await deleteSession(targetId);
+      setDeleteSessionOpen(false);
+      setSessionRecord(null);
+      setSessionStatus("empty");
+      setDeletedSessionId(targetId);
+      runs.refresh();
+      events.refresh();
+    } catch (err) {
+      const apiErr =
+        err instanceof JarvisApiError
+          ? err
+          : new JarvisApiError({
+              status: 0,
+              errorCode: "UNEXPECTED_ERROR",
+              message: "Failed to delete session.",
+            });
+      setDeleteSessionError(apiErr);
+      setDeleteSessionOpen(false);
+    } finally {
+      setDeletingSession(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">
-          Audit History (Read-Only)
-        </h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Inspect redacted SQLite runs, audit events, and session metadata. Historical memory is
-          non-authoritative and cannot restore approvals.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-white">
+            Audit History
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Inspect redacted SQLite runs, audit events, and session metadata. Historical memory is
+            non-authoritative and cannot restore approvals.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={purging}
+          onClick={() => {
+            setPurgeError(null);
+            setPurgeModalOpen(true);
+          }}
+          className="rounded-lg border border-amber-700/70 bg-amber-950/50 px-3.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-900/60 disabled:opacity-50"
+        >
+          Purge Expired Records
+        </button>
       </div>
+
+      {purgeResult && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-700/70 bg-emerald-950/40 p-4 text-xs text-emerald-200"
+        >
+          Retention purge completed at {formatUtcTime(purgeResult.purged_at)}: deleted{" "}
+          <span className="font-semibold">{purgeResult.runs_deleted}</span> expired run(s) and{" "}
+          <span className="font-semibold">{purgeResult.sessions_deleted}</span> orphaned session(s).
+        </div>
+      )}
+
+      {purgeError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-700/80 bg-rose-950/50 p-4 text-xs text-rose-200"
+        >
+          <span className="font-semibold">
+            {purgeError.isOffline
+              ? "Backend offline"
+              : `Retention purge failed (${purgeError.errorCode})`}
+            :
+          </span>{" "}
+          {purgeError.message}
+        </div>
+      )}
 
       <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
         {(
@@ -396,17 +509,55 @@ export default function AuditHistoryPage() {
             />
           )}
 
+          {deletedSessionId && (
+            <div
+              role="status"
+              className="rounded-xl border border-emerald-700/70 bg-emerald-950/40 p-4 text-xs text-emerald-200"
+            >
+              Session <span className="font-mono font-semibold">{deletedSessionId}</span> and its
+              associated runs were deleted.
+            </div>
+          )}
+
+          {deleteSessionError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-700/80 bg-rose-950/50 p-4 text-xs text-rose-200"
+            >
+              <span className="font-semibold">
+                {deleteSessionError.isOffline
+                  ? "Backend offline"
+                  : `Delete session failed (${deleteSessionError.errorCode})`}
+                :
+              </span>{" "}
+              {deleteSessionError.message}
+            </div>
+          )}
+
           {sessionRecord && (
             <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-mono text-base font-semibold text-white">
-                  {sessionRecord.session_id}
-                </h2>
-                <StatusBadge
-                  value={
-                    sessionRecord.emergency_stop_triggered ? "emergency_stop" : "active"
-                  }
-                />
+                <div className="flex items-center gap-2">
+                  <h2 className="font-mono text-base font-semibold text-white">
+                    {sessionRecord.session_id}
+                  </h2>
+                  <StatusBadge
+                    value={
+                      sessionRecord.emergency_stop_triggered ? "emergency_stop" : "active"
+                    }
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingSession}
+                  onClick={() => {
+                    setDeleteSessionError(null);
+                    setDeleteSessionOpen(true);
+                  }}
+                  className="rounded-lg border border-rose-700/80 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-900/70 disabled:opacity-50"
+                >
+                  Delete Session
+                </button>
               </div>
               <dl className="mt-4 grid gap-3 sm:grid-cols-2">
                 <div>
@@ -436,6 +587,53 @@ export default function AuditHistoryPage() {
           )}
         </div>
       )}
+
+      <ConfirmModal
+        open={purgeModalOpen}
+        title="Purge Expired Audit Records"
+        tone="warning"
+        confirmLabel="Purge Expired Records"
+        busy={purging}
+        description={
+          <div className="space-y-2">
+            <p>
+              Delete expired task runs (cascading to step records and audit events) and orphaned
+              expired sessions from local SQLite.
+            </p>
+            <p className="text-xs text-amber-300">
+              Note: SQLite WAL checkpointing and incremental vacuum perform standard database
+              storage cleanup and are not guaranteed forensic erasure on APFS/SSD media.
+            </p>
+          </div>
+        }
+        onConfirm={() => void handleConfirmPurge()}
+        onCancel={() => setPurgeModalOpen(false)}
+      />
+
+      <ConfirmModal
+        open={deleteSessionOpen && sessionRecord !== null}
+        title="Delete Session"
+        tone="danger"
+        confirmLabel="Confirm Delete Session"
+        busy={deletingSession}
+        description={
+          <div className="space-y-2">
+            <p>
+              Permanently delete session{" "}
+              <span className="font-mono font-semibold text-white">
+                {sessionRecord?.session_id}
+              </span>{" "}
+              from local SQLite?
+            </p>
+            <p className="text-xs text-rose-300">
+              Warning: Deleting this session cascades and permanently removes all persisted task
+              runs, step records, and audit events linked to this session.
+            </p>
+          </div>
+        }
+        onConfirm={() => void handleConfirmDeleteSession()}
+        onCancel={() => setDeleteSessionOpen(false)}
+      />
     </div>
   );
 }

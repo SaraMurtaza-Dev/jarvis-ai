@@ -1,17 +1,32 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   DataStateBanner,
   StatusBadge,
   formatUtcTime,
 } from "@/components/StatusBanners";
-import { getHealth, getPendingApprovals, listRuns } from "@/lib/api-client";
+import {
+  getHealth,
+  getPendingApprovals,
+  getTaskStatus,
+  listRuns,
+} from "@/lib/api-client";
 import { usePolling } from "@/lib/hooks";
+import { clearActiveTaskRef, readActiveTaskRef } from "@/lib/session-ref";
+import type { ApiTaskState, TaskStatusResponse } from "@/lib/types";
+
+const ACTIVE_STATES = new Set<ApiTaskState>([
+  "queued",
+  "running",
+  "awaiting_approval",
+]);
 
 export default function OverviewPage() {
+  const [recoveredTask, setRecoveredTask] = useState<TaskStatusResponse | null>(null);
+
   const fetchHealth = useCallback((signal: AbortSignal) => getHealth(signal), []);
   const fetchPending = useCallback(
     (signal: AbortSignal) => getPendingApprovals(signal),
@@ -32,6 +47,32 @@ export default function OverviewPage() {
     isEmpty: (res) => res.count === 0,
   });
 
+  // Verify any sessionStorage task reference against the backend before showing it as active.
+  useEffect(() => {
+    const ref = readActiveTaskRef();
+    if (!ref) {
+      setRecoveredTask(null);
+      return;
+    }
+    const controller = new AbortController();
+    getTaskStatus(ref.taskId, controller.signal)
+      .then((status) => {
+        if (controller.signal.aborted) return;
+        if (ACTIVE_STATES.has(status.state)) {
+          setRecoveredTask(status);
+        } else {
+          clearActiveTaskRef();
+          setRecoveredTask(null);
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        clearActiveTaskRef();
+        setRecoveredTask(null);
+      });
+    return () => controller.abort();
+  }, []);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -40,21 +81,57 @@ export default function OverviewPage() {
             Overview
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Read-only local supervision summary backed by the loopback FastAPI control plane.
+            Local human-supervised control plane backed by loopback FastAPI and SQLite.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            health.refresh();
-            pending.refresh();
-            recentRuns.refresh();
-          }}
-          className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-        >
-          Refresh all
-        </button>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/tasks/new"
+            className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+          >
+            Submit Task
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              health.refresh();
+              pending.refresh();
+              recentRuns.refresh();
+            }}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+          >
+            Refresh all
+          </button>
+        </div>
       </div>
+
+      {recoveredTask && (
+        <section
+          data-testid="recovered-active-task-card"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-sky-700/70 bg-sky-950/30 p-4 text-sm"
+        >
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                Active Task
+              </span>
+              <StatusBadge value={recoveredTask.state} />
+            </div>
+            <p className="mt-1 font-mono text-sm text-white">
+              {recoveredTask.task_id}{" "}
+              <span className="text-xs text-slate-400">
+                (session {recoveredTask.session_id} · Level {recoveredTask.autonomy_level})
+              </span>
+            </p>
+          </div>
+          <Link
+            href={`/tasks/${encodeURIComponent(recoveredTask.task_id)}`}
+            className="rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+          >
+            Open Live Monitor →
+          </Link>
+        </section>
+      )}
 
       <section className="grid gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
@@ -88,8 +165,14 @@ export default function OverviewPage() {
               ? "Backend unreachable"
               : pending.status === "error"
                 ? `Error: ${pending.error?.errorCode}`
-                : "Read-only queue visibility (interactive decisions arrive in Phase 4)"}
+                : "Human confirmation required before execution"}
           </p>
+          <Link
+            href="/approvals"
+            className="mt-3 inline-block text-xs font-medium text-sky-400 hover:text-sky-300"
+          >
+            Open Approval Queue →
+          </Link>
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
@@ -123,11 +206,14 @@ export default function OverviewPage() {
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-white">
-            Pending Approval Snapshot (Read-Only)
+            Pending Approvals
           </h2>
-          <span className="text-xs text-slate-400">
-            Updated: {formatUtcTime(pending.lastUpdatedAt)}
-          </span>
+          <Link
+            href="/approvals"
+            className="text-xs font-medium text-sky-400 hover:text-sky-300"
+          >
+            Review queue →
+          </Link>
         </div>
 
         {pending.status !== "success" && (
@@ -156,7 +242,12 @@ export default function OverviewPage() {
                 </div>
                 <p className="mt-2 text-slate-100">{item.redacted_summary}</p>
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-                  <span>Task: {item.task_id}</span>
+                  <Link
+                    href={`/tasks/${encodeURIComponent(item.task_id)}`}
+                    className="text-sky-400 hover:underline"
+                  >
+                    Task: {item.task_id}
+                  </Link>
                   <span>Target: {item.target_app}</span>
                   <span>FP: {item.fingerprint_prefix}</span>
                   <span>Hash: {item.target_hash_prefix}</span>

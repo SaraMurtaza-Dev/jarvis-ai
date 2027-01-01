@@ -2,19 +2,24 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 
+import { EmergencyStopModal } from "@/components/EmergencyStopModal";
 import { getHealth, getPendingApprovals } from "@/lib/api-client";
 import { usePolling } from "@/lib/hooks";
+import { readActiveTaskRef } from "@/lib/session-ref";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview" },
+  { href: "/tasks/new", label: "Submit Task" },
+  { href: "/approvals", label: "Approvals" },
   { href: "/health", label: "Backend Health" },
   { href: "/audit", label: "Audit History" },
 ] as const;
 
 export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const [stopOpen, setStopOpen] = useState(false);
 
   const fetchHealth = useCallback((signal: AbortSignal) => getHealth(signal), []);
   const fetchPending = useCallback(
@@ -28,11 +33,14 @@ export function DashboardShell({ children }: { children: ReactNode }) {
   const backendOnline = health.status === "success" && health.data?.status === "ok";
   const pendingCount = pending.data?.count ?? 0;
 
+  const activeSessionId =
+    pending.data?.items[0]?.session_id ?? readActiveTaskRef()?.sessionId ?? "";
+
   return (
     <div className="min-h-screen bg-[#0b101b] text-slate-100">
       <header className="sticky top-0 z-20 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-6">
             <Link href="/" className="flex items-center gap-2.5">
               <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sm font-bold text-sky-300 ring-1 ring-sky-500/40">
                 J
@@ -47,7 +55,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               </div>
             </Link>
 
-            <nav aria-label="Primary navigation" className="flex items-center gap-1">
+            <nav aria-label="Primary navigation" className="flex flex-wrap items-center gap-1">
               {NAV_ITEMS.map((item) => {
                 const active =
                   item.href === "/"
@@ -79,16 +87,26 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               REAL_INPUT_ACTIONS_ENABLED = False
             </span>
 
-            <span
+            <Link
+              href="/approvals"
               data-testid="pending-approvals-badge"
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-medium ${
                 pendingCount > 0
-                  ? "border-amber-600/70 bg-amber-950/60 text-amber-200"
-                  : "border-slate-700 bg-slate-900 text-slate-300"
+                  ? "border-amber-600/70 bg-amber-950/60 text-amber-200 hover:bg-amber-900/60"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800"
               }`}
             >
               Pending Approvals: {pendingCount}
-            </span>
+            </Link>
+
+            <button
+              type="button"
+              data-testid="global-emergency-stop-btn"
+              onClick={() => setStopOpen(true)}
+              className="inline-flex items-center rounded-full border border-rose-500/80 bg-rose-600/90 px-3 py-1 font-semibold text-white hover:bg-rose-500"
+            >
+              Emergency Stop
+            </button>
 
             <Link
               href="/health"
@@ -121,6 +139,16 @@ export function DashboardShell({ children }: { children: ReactNode }) {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+
+      <EmergencyStopModal
+        open={stopOpen}
+        initialSessionId={activeSessionId}
+        onClose={() => setStopOpen(false)}
+        onStopped={() => {
+          pending.refresh();
+          health.refresh();
+        }}
+      />
     </div>
   );
 }
