@@ -17,7 +17,7 @@ flowchart TD
     Audit -->|"Status / Completion / Failure"| Orch
 ```
 
-> **Current M5/M6 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–6. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
+> **Current M5–M7 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–7. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -46,7 +46,14 @@ flowchart TD
    * **Bounded Model Workers & Retry Capability Validation**: Model calls run under a process-wide reservation cap (`MAX_OUTSTANDING_MODEL_WORKERS = 2`) with atomic reservation, exact-once release (including rollback on thread-factory or `worker.start()` failure), worker-`finally` cleanup, and per-call `cancelled` discard of late results (without claiming forced OS socket cancellation of synchronous SDK calls). `ExecutionLoopOrchestrator` defaults to `max_model_retries = 0` and validates provider retry capability via cycle-safe `_get_provider_max_retries()` (using `GeminiModelProvider.max_retries`), rejecting unknown, invalid, or overlapping retry configurations when `max_model_retries > 0`.
    * **Precedence, Limits & Timing**: Strict terminal precedence is enforced at pre-step, model polling, and stage boundaries: `EMERGENCY_STOP` → `TASK_TIMEOUT` → `MODEL_WORKER_SATURATED` → `MODEL_TIMEOUT` → `RATE_LIMIT_EXCEEDED` → `MAX_STEPS_REACHED`. `max_steps` rejects booleans, non-integers, and values `< 1` and clamps positive integers to `settings.jarvis_max_steps`. Durations and deadlines use monotonic time (`time.monotonic()`); audit timestamps use UTC.
    * **Sanitized Audit Records & Privacy**: Returned `TaskRunResult`, `LoopStepRecord`, and `LoopAuditEvent` (`backend/jarvis/orchestrator/models.py`, all `extra="forbid"`, `frozen=True`) retain only allowlisted sanitized summaries (`SanitizedTargetSummary`, `SanitizedProposalSummary`, `SanitizedApprovalSummary`, `SanitizedExecutionSummary`) with 12-character hash/fingerprint prefixes and sanitized parameter keys only (never raw parameter values, full 64-character hashes, raw proposals/snapshots/decisions, or raw pixels). Configured `SensitiveDataRedactor.from_settings(settings)` plus default pattern-redaction validators scrub secrets across all free-text fields and exceptions. `ProposalRequest.visual_context` remains `None` by default (`SEND_VISUAL_TO_GEMINI` stays separately consent-gated).
-   * **Current Verification Baseline**: `162 passed` automated mocked `pytest` tests (`REAL_INPUT_ACTIONS_ENABLED = False`, zero live API/desktop automation). Multi-step planning (`M7`), SQLite persistence (`M8`), FastAPI (`M9`), dashboard (`M10`), and future real input automation remain unimplemented future milestones.
+   * **Current Verification Baseline**: `162 passed` automated mocked `pytest` tests at M6 closure (`2587617`).
+8. **Bounded Multi-Step Planning — Level 2 Explicit Opt-In (`M7`)**:
+   * **Level 1 Default & Explicit Level 2 Opt-In**: Level 1 (`ExecutionLoopOrchestrator`, `jarvis_autonomy_level = 1`) remains the mandatory default. Level 2 (`BoundedPlanOrchestrator` in `backend/jarvis/orchestrator/runner.py`) requires an explicit, human-constructed `BoundedPlanOptIn(explicit_level2_opt_in=True)` with strict integer `max_plan_steps` bound to `(session_id, task_id)`.
+   * **Provider-Neutral Plan Contracts & Whole-Plan Validation**: `backend/jarvis/planning/models.py` defines immutable, UTC-aware contracts (`ActionPlan`, `PlanRequest`, `PlanProposalResult`, `PlanProvider` protocol, `PlanApprovalDecision`, `SanitizedPlanSummary`, `PlanRunResult`). `ActionPlan.plan_fingerprint()` hashes `plan_id`, `task_id`, user-visible `summary`, and every step's `(step_number, proposal_id, proposal_fingerprint, rationale)`. `PlanValidator` (`backend/jarvis/planning/validator.py`) validates the entire plan before approval (rejecting oversized plans with `PLAN_STEP_LIMIT_EXCEEDED`, running `PermissionEngine` on every step, hard-blocking `click`/`type_text`, and enforcing `RealDesktopAuthorization`).
+   * **Upfront Human Approval & Atomic Single-Use Consumption**: `TerminalApprovalGate.request_plan_approval()` requires explicit `'yes'` confirmation, displays redacted plan and target summaries, and binds `PlanApprovalDecision` to all 6 identity/fingerprint/snapshot fields. `SessionApprovalLedger.try_consume_plan()` and `invalidate_plan()` enforce `isinstance(..., PlanApprovalDecision)` and atomic process-wide in-memory consumption before Step 1 (non-persistent across process restarts; SQLite persistence is deferred to `M8`). Per-step derived approvals inherit the original `plan_decision.expires_at` verbatim without extension.
+   * **Target Verification, `COMPLETE` & Fail-Closed Execution**: Every step verifies exact target continuity before acting (`pre_snapshot.identity_tuple() == expected_prev_snapshot.identity_tuple()`) and fresh `VERIFY` afterward. `FOCUS_APP` requires structured `DesktopExecutionResult.verified_destination` matching `(authorized_app, authorized_bundle_id)` and exact `(app_name, bundle_id, pid, window_id)` post-execution match (rejecting unauthorized windows or process restarts). An optional trailing `COMPLETE` counts toward the action budget and never invokes `MacOSDesktopExecutor`. Emergency stop, expiry, verification failure, or unexpected in-step exceptions fail closed with sanitized `PlanRunResult` records and **zero automatic retries, zero partial-plan resumption, and zero silent replanning**.
+   * **Shared Concurrency & Privacy**: `BoundedPlanOrchestrator` shares the process-wide `MAX_OUTSTANDING_MODEL_WORKERS = 2` worker cap, `_ACTIVE_TASK_KEYS` concurrency guard, and fail-closed `_get_provider_max_retries()` validation with `ExecutionLoopOrchestrator`. `PlanRequest.visual_context` remains `None` (`SEND_VISUAL_TO_GEMINI` stays separately consent-gated), and all audit/result text passes through `SensitiveDataRedactor.from_settings(settings)` plus default pattern validators.
+   * **Current Limitations & Verification Baseline (`179 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real desktop input execution, no concrete Gemini plan adapter (provider-neutral `PlanProvider` + mocked tests only), and zero live API calls introduced by M7. SQLite memory (`M8`), FastAPI (`M9`), dashboard (`M10`), and future real input automation remain unimplemented future milestones.
 
 ## 3. Package & Directory Layout
 
@@ -79,17 +86,22 @@ jarvis-ai/
 │       │   ├── base.py           # RealDesktopAuthorization, DesktopExecutionResult, hard input lock
 │       │   ├── macos.py          # MacOSDesktopExecutor (noop/wait/focus_app), append-only ledger
 │       │   └── macos_verifier.py # Read-only native ARM64 MacOSTargetStateVerifier (Phase 5B)
-│       └── orchestrator/
-│           ├── __init__.py       # Execution loop package exports (M6)
-│           ├── models.py         # Sanitized summaries, LoopAuditEvent, LoopStepRecord, TaskRunResult
-│           └── loop.py           # Deterministic single-agent ExecutionLoopOrchestrator (M6)
+│       ├── orchestrator/
+│       │   ├── __init__.py       # Execution loop & bounded plan orchestrator exports (M6–M7)
+│       │   ├── models.py         # Sanitized summaries, LoopAuditEvent, LoopStepRecord, TaskRunResult
+│       │   ├── loop.py           # Deterministic single-agent ExecutionLoopOrchestrator (M6, Level 1 default)
+│       │   └── runner.py         # Deterministic Level 2 opt-in BoundedPlanOrchestrator (M7)
+│       └── planning/
+│           ├── __init__.py       # Bounded planning package exports (M7)
+│           ├── models.py         # ActionPlan, BoundedPlanOptIn, PlanProvider, PlanApprovalDecision, PlanRunResult
+│           └── validator.py      # Whole-plan default-deny PlanValidator (M7)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, and M6 loop tests (162 passed)
+├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, and M7 planning tests (179 passed)
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for planning (`M7`), `storage/` (`M8`), and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `storage/` (`M8`) and `api/` (`M9`).
