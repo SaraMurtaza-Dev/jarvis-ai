@@ -17,7 +17,7 @@ flowchart TD
     Audit -->|"Status / Completion / Failure"| Orch
 ```
 
-> **Current M5–M7 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–7. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
+> **Current M5–M8 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–8. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -53,7 +53,13 @@ flowchart TD
    * **Upfront Human Approval & Atomic Single-Use Consumption**: `TerminalApprovalGate.request_plan_approval()` requires explicit `'yes'` confirmation, displays redacted plan and target summaries, and binds `PlanApprovalDecision` to all 6 identity/fingerprint/snapshot fields. `SessionApprovalLedger.try_consume_plan()` and `invalidate_plan()` enforce `isinstance(..., PlanApprovalDecision)` and atomic process-wide in-memory consumption before Step 1 (non-persistent across process restarts; SQLite persistence is deferred to `M8`). Per-step derived approvals inherit the original `plan_decision.expires_at` verbatim without extension.
    * **Target Verification, `COMPLETE` & Fail-Closed Execution**: Every step verifies exact target continuity before acting (`pre_snapshot.identity_tuple() == expected_prev_snapshot.identity_tuple()`) and fresh `VERIFY` afterward. `FOCUS_APP` requires structured `DesktopExecutionResult.verified_destination` matching `(authorized_app, authorized_bundle_id)` and exact `(app_name, bundle_id, pid, window_id)` post-execution match (rejecting unauthorized windows or process restarts). An optional trailing `COMPLETE` counts toward the action budget and never invokes `MacOSDesktopExecutor`. Emergency stop, expiry, verification failure, or unexpected in-step exceptions fail closed with sanitized `PlanRunResult` records and **zero automatic retries, zero partial-plan resumption, and zero silent replanning**.
    * **Shared Concurrency & Privacy**: `BoundedPlanOrchestrator` shares the process-wide `MAX_OUTSTANDING_MODEL_WORKERS = 2` worker cap, `_ACTIVE_TASK_KEYS` concurrency guard, and fail-closed `_get_provider_max_retries()` validation with `ExecutionLoopOrchestrator`. `PlanRequest.visual_context` remains `None` (`SEND_VISUAL_TO_GEMINI` stays separately consent-gated), and all audit/result text passes through `SensitiveDataRedactor.from_settings(settings)` plus default pattern validators.
-   * **Current Limitations & Verification Baseline (`179 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real desktop input execution, no concrete Gemini plan adapter (provider-neutral `PlanProvider` + mocked tests only), and zero live API calls introduced by M7. SQLite memory (`M8`), FastAPI (`M9`), dashboard (`M10`), and future real input automation remain unimplemented future milestones.
+   * **Current Limitations & Verification Baseline (`179 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real desktop input execution, no concrete Gemini plan adapter (provider-neutral `PlanProvider` + mocked tests only), and zero live API calls introduced by M7.
+9. **Local-First SQLite Audit Memory & Opt-In Orchestrator Persistence (`M8`)**:
+   * **SQLite Audit Storage & Filesystem Privacy**: `backend/jarvis/storage/` provides the `@runtime_checkable` `AuditStore` protocol (`base.py`), immutable UTC-aware query/purge models (`models.py`), and `SQLiteMemoryStore` (`sqlite.py`) backed by local SQLite (`WAL`, `PRAGMA foreign_keys = ON`, `auto_vacuum = INCREMENTAL`, `busy_timeout = 5000`, `BEGIN IMMEDIATE` atomic transactions). `SQLiteMemoryStore` requires a dedicated private storage directory (`0o700`), refuses to share or `chmod` directories containing unrelated files, rejects symlinks on the directory, `.db`, `-wal`, and `-shm` (`StorageSecurityError`), and enforces `0o600` permissions on database files. On open, existing databases undergo fail-closed schema validation (`StorageSchemaError`, never silently repairing or overwriting) covering `schema_migrations` version, required tables/columns, primary keys, foreign keys with `ON DELETE CASCADE`, `UNIQUE(run_id, step_number)`, `CHECK` constraints, and all 7 required indexes and sort orders.
+   * **Opt-In Level 1 & Level 2 Orchestrator Integration**: Both `ExecutionLoopOrchestrator` (Level 1 default) and `BoundedPlanOrchestrator` (Level 2 opt-in) accept an optional keyword-only `audit_store: AuditStore | None = None` (default `None` preserves zero disk I/O backward compatibility). Constructors validate `isinstance(audit_store, AuditStore)` fail-closed, reset `last_persisted_run_id` at the start of every run, and persist every terminal outcome (`COMPLETED`, `REJECTED`, `ABORTED`, `FAILED`, `MAX_STEPS_REACHED`) exactly once at termination via `save_task_run()` / `save_plan_run()`.
+   * **Non-Authoritative Memory & Consent Boundaries**: Persisted history is strictly read-only audit/history memory. Orchestrators perform write-at-termination only and never read from `audit_store` during execution; memory can never restore approvals, authorize actions, bypass `LOCAL_SCREEN_CAPTURE` / `SEND_VISUAL_TO_GEMINI` consent gates, or reset emergency-stop state. `sessions.emergency_stop_triggered` latches monotonically (`0 -> 1` only) and conflicting `session_id` reuse with a different `authorized_by` fails closed (`StorageSecurityError`) across separate SQLite connections.
+   * **Retention, Redaction & Persistence Failure Behavior**: Retention is configured via `JarvisSettings.jarvis_audit_retention_days` (`1..365`, default `30`) using fixed-width microsecond UTC ISO-8601 timestamps and an inclusive `expires_at <= now` boundary. `purge_expired_records()` deletes expired runs (cascading to `step_records` and `audit_events`) and preserves sessions that still have non-expired runs (`NOT EXISTS`), runs automatically on startup, and executes `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum` as standard SQLite cleanup (not guaranteed forensic secure deletion on APFS/SSD media). Only allowlisted sanitized fields (12-char hash/fingerprint prefixes, `parameter_keys` only, redacted text via `SensitiveDataRedactor` including `target_app`, `window_id`, `authorized_by`, and recursive `step_records.sanitized_payload_json`) are persisted. On storage failure or invalid/blank `run_id`, orchestrators raise `AuditPersistenceError(redacted_message, run_result=result)` **outside** the `except` block (detaching the raw storage exception from both `__cause__` and `__context__`), preserve the exact in-memory result, release `_ACTIVE_TASK_KEYS` and `_run_lock`, leave `last_persisted_run_id = None`, and never retry model calls or desktop actions.
+   * **Remaining Limitations, Future Live-Testing Scope & Verification Baseline (`194 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input execution, no concrete Gemini plan adapter, and zero live API calls or live desktop runs introduced by M8 (verified via 194 automated mocked/local SQLite `pytest` tests). SQLite checkpoint/vacuum is standard storage reclamation rather than forensic erasure; live end-to-end persistence testing, FastAPI (`M9`), dashboard (`M10`), and future real input automation remain deferred to future milestones.
 
 ## 3. Package & Directory Layout
 
@@ -91,17 +97,22 @@ jarvis-ai/
 │       │   ├── models.py         # Sanitized summaries, LoopAuditEvent, LoopStepRecord, TaskRunResult
 │       │   ├── loop.py           # Deterministic single-agent ExecutionLoopOrchestrator (M6, Level 1 default)
 │       │   └── runner.py         # Deterministic Level 2 opt-in BoundedPlanOrchestrator (M7)
-│       └── planning/
-│           ├── __init__.py       # Bounded planning package exports (M7)
-│           ├── models.py         # ActionPlan, BoundedPlanOptIn, PlanProvider, PlanApprovalDecision, PlanRunResult
-│           └── validator.py      # Whole-plan default-deny PlanValidator (M7)
+│       ├── planning/
+│       │   ├── __init__.py       # Bounded planning package exports (M7)
+│       │   ├── models.py         # ActionPlan, BoundedPlanOptIn, PlanProvider, PlanApprovalDecision, PlanRunResult
+│       │   └── validator.py      # Whole-plan default-deny PlanValidator (M7)
+│       └── storage/
+│           ├── __init__.py       # Local SQLite storage package exports (M8)
+│           ├── base.py           # @runtime_checkable AuditStore protocol & typed storage exceptions (M8)
+│           ├── models.py         # Immutable UTC-aware StoredSessionRecord, StoredTaskRunSummary/Detail, PurgeResult (M8)
+│           └── sqlite.py         # Local-first SQLiteMemoryStore, schema validation, retention & privacy controls (M8)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, and M7 planning tests (179 passed)
+├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, M7 planning, and M8 memory tests (194 passed)
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `storage/` (`M8`) and `api/` (`M9`).
+As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `api/` (`M9`).
