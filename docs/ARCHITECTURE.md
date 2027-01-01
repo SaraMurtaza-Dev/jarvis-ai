@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart TD
-    User["User (CLI / Later Dashboard)"] -->|"Task + Allowed Scope"| Orch["Custom Task Orchestrator"]
+    User["User (CLI / Next.js Dashboard, M10)"] -->|"Task + Allowed Scope"| Orch["Custom Task Orchestrator"]
     Orch -->|"Capture Task-Scoped Context (M3)"| Perc["Screen Perception (mss)"]
     Perc -->|"Scoped Image + Task Prompt"| Model["Gemini Adapter (google-genai, M2)"]
     Model -->|"Raw Candidate Output"| Schema["Pydantic ActionProposal Validation"]
@@ -17,7 +17,7 @@ flowchart TD
     Audit -->|"Status / Completion / Failure"| Orch
 ```
 
-> **Current M5–M9 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–9. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
+> **Current M5–M10 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–10. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -72,7 +72,21 @@ flowchart TD
     * **`LocalTaskManager`, Concurrency & Lifecycle**: `LocalTaskManager` (`manager.py`) bridges FastAPI to `ExecutionLoopOrchestrator` (Level 1 default) and `BoundedPlanOrchestrator` (Level 2 explicit opt-in) with strict single-active-task concurrency (`409 ACTIVE_TASK_CONFLICT`), duplicate `task_id` rejection (`409 DUPLICATE_TASK_ID`), and `session_id`/`authorized_by` consistency verified against both live sessions and persisted `AuditStore` records (`409 SESSION_IDENTITY_CONFLICT`). Task states transition through `queued → running ↔ awaiting_approval → completed | rejected | aborted | failed | max_steps_reached`. In-memory task status retention is bounded by `max_retained_tasks` (default `100`) with FIFO eviction of oldest terminal entries only (active tasks are never evicted), and FastAPI `lifespan` shutdown invokes `manager.shutdown()` to latch emergency stops, wake pending approvals, and join the active worker thread cleanly.
     * **HTTP Approval Binding & Single-Use Decisions**: `PendingApprovalBroker` and `HttpApprovalGate` (`approvals.py`) implement the exact `request_approval` and `request_plan_approval` interface expected by Level 1 and Level 2 orchestrators without modifying M4–M8 core modules. `POST /api/v1/approvals/{approval_id}` enforces exact 12-character `fingerprint_prefix` and `target_hash_prefix` binding, requires `confirm_text="yes"` for Level 2 plans (and elevated-risk actions), expires boundedly on timeout (`EXPIRED`), and rejects replays or mismatches with `409 APPROVAL_CONFLICT`.
     * **Emergency Stop & Audit Persistence Failure Handling**: `POST /api/v1/sessions/{session_id}/emergency-stop` latches live `EmergencyStopController.trigger()` and wakes blocked approvals immediately via `broker.notify_emergency_stop()` first, then records the monotonic stop in `AuditStore` if present. If persistence fails on a live session, the endpoint still returns `200 OK` with `emergency_stop_triggered: true, persisted: false, persistence_failed: true` and redacted `persistence_error`. Similarly, if `AuditPersistenceError` occurs at task termination, `LocalTaskManager` preserves the exact terminal `TaskRunResult`/`PlanRunResult`, sets `persistence_failed=True` with redacted `persistence_error`, and releases the active-task slot.
-    * **Current Boundaries, Limitations & Verification Baseline (`202 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input automation, no `Next.js` dashboard (`M10`), no concrete Gemini plan adapter, and zero live API calls or desktop interactions introduced by M9 (verified via 202 automated mocked/local `TestClient` + SQLite `pytest` tests; `M10` dashboard, `M11` voice, `M12` native packaging, and future real input automation remain unimplemented).
+    * **Current Boundaries, Limitations & Verification Baseline (`202 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input automation, no concrete Gemini plan adapter, and zero live API calls or desktop interactions introduced by M9 (verified via 202 automated mocked/local `TestClient` + SQLite `pytest` tests; `M11` voice, `M12` native packaging, and future real input automation remain unimplemented).
+11. **Local-First Next.js Supervision Dashboard & BFF Proxy (`M10`)**:
+    * **Frontend Stack & Architecture**: `frontend/` implements a local supervision dashboard using `Next.js 16.5.3` (App Router, Turbopack), `React 19.3.1`, `TypeScript 5.9.3` (strict mode), and `Tailwind CSS v4`.
+    * **Frontend → BFF → FastAPI Communication**: Browser components never contact FastAPI directly and never hold `JARVIS_API_TOKEN`. All browser requests go through the typed client (`frontend/src/lib/api-client.ts`) to the server-side Next.js Route Handler proxy (`frontend/src/app/api/jarvis/[...path]/route.ts`), which validates loopback-only `JARVIS_API_BASE_URL` (`127.0.0.1` / `localhost` / `::1`), injects the server-only `X-Jarvis-Token` header, and maps network/transport failures to structured `502 BACKEND_UNREACHABLE` (`JarvisApiError.isOffline = true`) responses.
+    * **Task Submission, Live Monitoring & Session Recovery**:
+      * `/tasks/new` defaults to Level 1, requires explicit human authorization, enforces explicit Level 2 opt-in and integer `max_plan_steps` (`1..100`) when Level 2 is selected, exposes only `noop`, `wait`, and `focus_app` (never `click` or `type_text`), prevents duplicate submissions, and preserves form state on API errors (e.g., `409 ACTIVE_TASK_CONFLICT`).
+      * `/tasks/[taskId]` polls `GET /api/v1/tasks/{task_id}` every 1 second via abort-safe `usePolling`, halts polling immediately on terminal states (`completed`, `rejected`, `aborted`, `failed`, `max_steps_reached`), renders inline pending approvals via `ApprovalCard`, preserves terminal `TaskRunResult`/`PlanRunResult` when `persistence_failed = true`, and clears the `sessionStorage` active-task reference (`session-ref.ts`) on termination.
+      * Overview (`/`) verifies any stored `sessionStorage` task reference against the backend on browser refresh so active tasks can be resumed in the UI without trusting unverified client state.
+    * **Human Approval Workflow & Global Emergency Stop**:
+      * `/approvals` and `ApprovalCard` enforce 12-character `fingerprint_prefix` and `target_hash_prefix` binding, countdown/expiry gating, explicit `"yes"` confirmation for Level 2 plans and elevated-risk actions, single-use submission locks, and explicit `409 APPROVAL_CONFLICT` handling.
+      * `DashboardShell` keeps a global **Emergency Stop** button accessible on every route, opening `EmergencyStopModal` pre-filled with the active `session_id` and explicitly distinguishing live stop success, persistence-degraded live stop (`emergency_stop_triggered: true, persistence_failed: true`), and error/offline states.
+    * **Audit Management, Retention Cleanup & Polling States**:
+      * `/audit` and `/audit/runs/[runId]` provide read-only run/event/session inspection alongside `ConfirmModal`-gated Delete Run, cascading Delete Session, and Retention Purge (explicitly displaying SQLite's non-forensic-erasure warning), never rendering success banners on API or offline failures.
+      * `usePolling` (`frontend/src/lib/hooks.ts`) cancels in-flight requests via `AbortController`, models `loading`, `empty`, `success`, `offline`, `error`, and `stale` states, and recovers cleanly once backend connectivity returns.
+    * **Validation Baseline, Limitations & Deferred Work**: Verified with `25` automated mocked frontend tests (`Vitest 5.1.2` + `Testing Library` + `jsdom 29.1.1`), `0` TypeScript errors (`tsc --noEmit`), clean `next build`, `0` `npm audit` vulnerabilities, and `202` passing backend `pytest` tests (`REAL_INPUT_ACTIONS_ENABLED = False`). Automated frontend tests mock `fetch` responses against the frozen BFF/API contracts and do **not** constitute live end-to-end browser-to-FastAPI execution; live local browser smoke testing, `M11` voice interaction, `M12` native packaging, concrete Gemini planning, and future real input automation remain deferred.
 
 ## 3. Package & Directory Layout
 
@@ -126,7 +140,21 @@ jarvis-ai/
 │           ├── approvals.py      # Stop-aware PendingApprovalBroker & HttpApprovalGate (M9)
 │           ├── manager.py        # Single-active-task LocalTaskManager, bounded retention & shutdown (M9)
 │           └── app.py            # FastAPI create_app() factory, lifespan, health/task/approval/stop/audit routes (M9)
-├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
+├── frontend/                 # Local Next.js 16 + TypeScript + Tailwind CSS dashboard (M10)
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── api/jarvis/[...path]/route.ts  # Server-side loopback BFF proxy injecting JARVIS_API_TOKEN
+│   │   │   ├── page.tsx                       # Overview & backend-verified active-task recovery
+│   │   │   ├── health/page.tsx                # Backend health & safety invariant view
+│   │   │   ├── tasks/new/page.tsx             # Level 1 default / Level 2 opt-in task submission
+│   │   │   ├── tasks/[taskId]/page.tsx        # 1s live task monitor & inline approval card
+│   │   │   ├── approvals/page.tsx             # Dedicated pending approval queue
+│   │   │   └── audit/                         # Audit history, session lookup, purge & run detail
+│   │   ├── components/                        # DashboardShell, ApprovalCard, ConfirmModal, EmergencyStopModal, StatusBanners
+│   │   ├── lib/                               # Frozen types.ts, api-client.ts, hooks.ts (usePolling), session-ref.ts, server-config.ts
+│   │   └── __tests__/                         # Vitest + Testing Library mocked unit/integration tests (25 passed)
+│   ├── package.json
+│   └── package-lock.json
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
 ├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, M7 planning, M8 memory, and M9 API tests (202 passed)
 ├── pyproject.toml            # uv Python 3.12+ configuration
@@ -135,4 +163,4 @@ jarvis-ai/
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, the `frontend/` workspace will be populated for the `Next.js` local dashboard (`M10`).
+Future milestones (`M11` Voice and `M12` Native App packaging) remain unimplemented and gated on formal planning and approval.
