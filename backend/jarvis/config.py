@@ -51,6 +51,7 @@ class JarvisSettings(BaseSettings):
     jarvis_max_actions_per_minute: int = Field(default=20, ge=1, le=120)
 
     jarvis_sqlite_db_path: Path = Path("data/jarvis.db")
+    jarvis_audit_retention_days: int = Field(default=30, ge=1, le=365)
     jarvis_screenshot_dir: Path = Path("data/screenshots")
     jarvis_screenshot_retention_seconds: int = Field(default=300, ge=0, le=86400)
 
@@ -129,6 +130,7 @@ class JarvisSettings(BaseSettings):
             "jarvis_approval_timeout_seconds": self.jarvis_approval_timeout_seconds,
             "jarvis_max_actions_per_minute": self.jarvis_max_actions_per_minute,
             "jarvis_sqlite_db_path": str(self.jarvis_sqlite_db_path),
+            "jarvis_audit_retention_days": self.jarvis_audit_retention_days,
             "jarvis_screenshot_dir": str(self.jarvis_screenshot_dir),
             "jarvis_screenshot_retention_seconds": self.jarvis_screenshot_retention_seconds,
         }
