@@ -17,7 +17,7 @@ flowchart TD
     Audit -->|"Status / Completion / Failure"| Orch
 ```
 
-> **Current M5–M8 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–8. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
+> **Current M5–M9 Execution Boundary**: `PyAutoGUI` is a future blueprint target and is **not** installed or active in Milestones 5–9. Real mouse clicks and keyboard typing remain hard-disabled (`REAL_INPUT_ACTIONS_ENABLED = False`), only `noop`, `wait`, and `focus_app` can reach `MacOSDesktopExecutor`, and no autonomous desktop execution is enabled.
 
 ## 2. Architectural Invariants
 
@@ -59,7 +59,20 @@ flowchart TD
    * **Opt-In Level 1 & Level 2 Orchestrator Integration**: Both `ExecutionLoopOrchestrator` (Level 1 default) and `BoundedPlanOrchestrator` (Level 2 opt-in) accept an optional keyword-only `audit_store: AuditStore | None = None` (default `None` preserves zero disk I/O backward compatibility). Constructors validate `isinstance(audit_store, AuditStore)` fail-closed, reset `last_persisted_run_id` at the start of every run, and persist every terminal outcome (`COMPLETED`, `REJECTED`, `ABORTED`, `FAILED`, `MAX_STEPS_REACHED`) exactly once at termination via `save_task_run()` / `save_plan_run()`.
    * **Non-Authoritative Memory & Consent Boundaries**: Persisted history is strictly read-only audit/history memory. Orchestrators perform write-at-termination only and never read from `audit_store` during execution; memory can never restore approvals, authorize actions, bypass `LOCAL_SCREEN_CAPTURE` / `SEND_VISUAL_TO_GEMINI` consent gates, or reset emergency-stop state. `sessions.emergency_stop_triggered` latches monotonically (`0 -> 1` only) and conflicting `session_id` reuse with a different `authorized_by` fails closed (`StorageSecurityError`) across separate SQLite connections.
    * **Retention, Redaction & Persistence Failure Behavior**: Retention is configured via `JarvisSettings.jarvis_audit_retention_days` (`1..365`, default `30`) using fixed-width microsecond UTC ISO-8601 timestamps and an inclusive `expires_at <= now` boundary. `purge_expired_records()` deletes expired runs (cascading to `step_records` and `audit_events`) and preserves sessions that still have non-expired runs (`NOT EXISTS`), runs automatically on startup, and executes `PRAGMA wal_checkpoint(TRUNCATE)` + `PRAGMA incremental_vacuum` as standard SQLite cleanup (not guaranteed forensic secure deletion on APFS/SSD media). Only allowlisted sanitized fields (12-char hash/fingerprint prefixes, `parameter_keys` only, redacted text via `SensitiveDataRedactor` including `target_app`, `window_id`, `authorized_by`, and recursive `step_records.sanitized_payload_json`) are persisted. On storage failure or invalid/blank `run_id`, orchestrators raise `AuditPersistenceError(redacted_message, run_result=result)` **outside** the `except` block (detaching the raw storage exception from both `__cause__` and `__context__`), preserve the exact in-memory result, release `_ACTIVE_TASK_KEYS` and `_run_lock`, leave `last_persisted_run_id = None`, and never retry model calls or desktop actions.
-   * **Remaining Limitations, Future Live-Testing Scope & Verification Baseline (`194 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input execution, no concrete Gemini plan adapter, and zero live API calls or live desktop runs introduced by M8 (verified via 194 automated mocked/local SQLite `pytest` tests). SQLite checkpoint/vacuum is standard storage reclamation rather than forensic erasure; live end-to-end persistence testing, FastAPI (`M9`), dashboard (`M10`), and future real input automation remain deferred to future milestones.
+   * **Remaining Limitations, Future Live-Testing Scope & Verification Baseline (`194 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input execution, no concrete Gemini plan adapter, and zero live API calls or live desktop runs introduced by M8 (verified via 194 automated mocked/local SQLite `pytest` tests). SQLite checkpoint/vacuum is standard storage reclamation rather than forensic erasure.
+10. **Local-First FastAPI Control Plane (`M9`)**:
+    * **Loopback-Only Local API & Token Auth**: `backend/jarvis/api/` (`app.py`, `auth.py`, `schemas.py`, `approvals.py`, `manager.py`) exposes a local-only FastAPI application (`create_app()`) with Swagger/ReDoc/OpenAPI disabled, cross-origin browser access disabled (no `CORSMiddleware` prior to M10), strict loopback `Host` header enforcement (`127.0.0.1`, `localhost`, `::1`; non-loopback hosts fail closed with `400 INVALID_HOST`), and mandatory constant-time (`hmac.compare_digest`) `X-Jarvis-Token` / `Authorization: Bearer` authentication (`401 UNAUTHORIZED`) on every route except minimal `GET /api/v1/health`. `JarvisSettings` validates loopback-only `jarvis_api_host` (`127.0.0.1`), `jarvis_api_port` (`8765`, `1024..65535`), and masks `jarvis_api_token` (`SecretStr`) in `redacted_summary()`.
+    * **Implemented Endpoints (`/api/v1`)**:
+      * Liveness: `GET /api/v1/health` (`real_input_actions_enabled: false`, `autonomy_default: 1`).
+      * Task Lifecycle: `POST /api/v1/tasks` (`202 Accepted`), `GET /api/v1/tasks/{task_id}`.
+      * Human Approvals: `GET /api/v1/approvals/pending`, `POST /api/v1/approvals/{approval_id}`.
+      * Emergency Stop: `POST /api/v1/sessions/{session_id}/emergency-stop`.
+      * Read-Only SQLite Audit & Retention: `GET /api/v1/sessions/{session_id}`, `GET /api/v1/runs`, `GET /api/v1/runs/{run_id}`, `GET /api/v1/audit-events`, `DELETE /api/v1/runs/{run_id}`, `DELETE /api/v1/sessions/{session_id}`, `POST /api/v1/retention/purge`.
+      * Uniform redacted `ApiErrorResponse` across all non-2xx outcomes (`400`, `401`, `403`, `404`, `409`, `422 VALIDATION_ERROR` for all body/path/query validation failures, `500`, `503`), registering the API token with `SensitiveDataRedactor` so neither secrets nor raw input values leak in error responses.
+    * **`LocalTaskManager`, Concurrency & Lifecycle**: `LocalTaskManager` (`manager.py`) bridges FastAPI to `ExecutionLoopOrchestrator` (Level 1 default) and `BoundedPlanOrchestrator` (Level 2 explicit opt-in) with strict single-active-task concurrency (`409 ACTIVE_TASK_CONFLICT`), duplicate `task_id` rejection (`409 DUPLICATE_TASK_ID`), and `session_id`/`authorized_by` consistency verified against both live sessions and persisted `AuditStore` records (`409 SESSION_IDENTITY_CONFLICT`). Task states transition through `queued → running ↔ awaiting_approval → completed | rejected | aborted | failed | max_steps_reached`. In-memory task status retention is bounded by `max_retained_tasks` (default `100`) with FIFO eviction of oldest terminal entries only (active tasks are never evicted), and FastAPI `lifespan` shutdown invokes `manager.shutdown()` to latch emergency stops, wake pending approvals, and join the active worker thread cleanly.
+    * **HTTP Approval Binding & Single-Use Decisions**: `PendingApprovalBroker` and `HttpApprovalGate` (`approvals.py`) implement the exact `request_approval` and `request_plan_approval` interface expected by Level 1 and Level 2 orchestrators without modifying M4–M8 core modules. `POST /api/v1/approvals/{approval_id}` enforces exact 12-character `fingerprint_prefix` and `target_hash_prefix` binding, requires `confirm_text="yes"` for Level 2 plans (and elevated-risk actions), expires boundedly on timeout (`EXPIRED`), and rejects replays or mismatches with `409 APPROVAL_CONFLICT`.
+    * **Emergency Stop & Audit Persistence Failure Handling**: `POST /api/v1/sessions/{session_id}/emergency-stop` latches live `EmergencyStopController.trigger()` and wakes blocked approvals immediately via `broker.notify_emergency_stop()` first, then records the monotonic stop in `AuditStore` if present. If persistence fails on a live session, the endpoint still returns `200 OK` with `emergency_stop_triggered: true, persisted: false, persistence_failed: true` and redacted `persistence_error`. Similarly, if `AuditPersistenceError` occurs at task termination, `LocalTaskManager` preserves the exact terminal `TaskRunResult`/`PlanRunResult`, sets `persistence_failed=True` with redacted `persistence_error`, and releases the active-task slot.
+    * **Current Boundaries, Limitations & Verification Baseline (`202 passed`)**: `REAL_INPUT_ACTIONS_ENABLED = False`, no real mouse/keyboard input automation, no `Next.js` dashboard (`M10`), no concrete Gemini plan adapter, and zero live API calls or desktop interactions introduced by M9 (verified via 202 automated mocked/local `TestClient` + SQLite `pytest` tests; `M10` dashboard, `M11` voice, `M12` native packaging, and future real input automation remain unimplemented).
 
 ## 3. Package & Directory Layout
 
@@ -101,18 +114,25 @@ jarvis-ai/
 │       │   ├── __init__.py       # Bounded planning package exports (M7)
 │       │   ├── models.py         # ActionPlan, BoundedPlanOptIn, PlanProvider, PlanApprovalDecision, PlanRunResult
 │       │   └── validator.py      # Whole-plan default-deny PlanValidator (M7)
-│       └── storage/
-│           ├── __init__.py       # Local SQLite storage package exports (M8)
-│           ├── base.py           # @runtime_checkable AuditStore protocol & typed storage exceptions (M8)
-│           ├── models.py         # Immutable UTC-aware StoredSessionRecord, StoredTaskRunSummary/Detail, PurgeResult (M8)
-│           └── sqlite.py         # Local-first SQLiteMemoryStore, schema validation, retention & privacy controls (M8)
+│       ├── storage/
+│       │   ├── __init__.py       # Local SQLite storage package exports (M8)
+│       │   ├── base.py           # @runtime_checkable AuditStore protocol & typed storage exceptions (M8)
+│       │   ├── models.py         # Immutable UTC-aware StoredSessionRecord, StoredTaskRunSummary/Detail, PurgeResult (M8)
+│       │   └── sqlite.py         # Local-first SQLiteMemoryStore, schema validation, retention & privacy controls (M8)
+│       └── api/
+│           ├── __init__.py       # Local FastAPI control plane exports (M9)
+│           ├── schemas.py        # Frozen Pydantic v2 request/response & ApiErrorResponse contracts (M9)
+│           ├── auth.py           # Loopback Host enforcement & constant-time token verification (M9)
+│           ├── approvals.py      # Stop-aware PendingApprovalBroker & HttpApprovalGate (M9)
+│           ├── manager.py        # Single-active-task LocalTaskManager, bounded retention & shutdown (M9)
+│           └── app.py            # FastAPI create_app() factory, lifespan, health/task/approval/stop/audit routes (M9)
 ├── frontend/                 # Reserved placeholder for Next.js dashboard (M10)
 ├── docs/                     # Blueprint v2.1, ADRs, Vision, PRD, SRS, Architecture, Backlog
-├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, M7 planning, and M8 memory tests (194 passed)
+├── tests/                    # Pytest unit, integration, M4 safety, M5 verifier, M6 loop, M7 planning, M8 memory, and M9 API tests (202 passed)
 ├── pyproject.toml            # uv Python 3.12+ configuration
 ├── .env.example              # Safe environment variable template
 ├── .gitignore                # Excludes .env, keys, screenshots, SQLite DBs, virtualenvs
 └── README.md                 # Quickstart and milestone status
 ```
 
-As future milestones begin after formal sign-off, dedicated submodules under `backend/jarvis/` will be introduced for `api/` (`M9`).
+As future milestones begin after formal sign-off, the `frontend/` workspace will be populated for the `Next.js` local dashboard (`M10`).
