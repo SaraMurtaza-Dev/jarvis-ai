@@ -12,24 +12,35 @@ Phase 3 scope:
   wired yet.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from jarvis.api.approvals import ApprovalBrokerError
 from jarvis.api.auth import (
     LocalApiAuthConfig,
     extract_presented_token,
     is_loopback_host,
     verify_api_token,
 )
+from jarvis.api.manager import LocalTaskManager, TaskManagerError
 from jarvis.api.schemas import (
     ApiErrorResponse,
+    ApprovalDecisionAckResponse,
+    ApprovalDecisionRequest,
     AuditEventListResponse,
     DeleteResponse,
+    EmergencyStopRequest,
+    EmergencyStopResponse,
     HealthResponse,
+    PendingApprovalsResponse,
     RunListResponse,
+    SubmitTaskRequest,
+    TaskStatusResponse,
 )
 from jarvis.config import JarvisSettings, load_settings
 from jarvis.orchestrator.models import LoopStage, TaskRunStatus
@@ -83,14 +94,17 @@ def create_app(
     *,
     settings: JarvisSettings | None = None,
     audit_store: AuditStore | None = None,
+    task_manager: LocalTaskManager | None = None,
     redactor: SensitiveDataRedactor | None = None,
     api_token: str | None = None,
     allow_test_host: bool = False,
 ) -> FastAPI:
-    """Create the local-first JARVIS FastAPI application (Milestone 9 Phase 3)."""
+    """Create the local-first JARVIS FastAPI application (Milestone 9 Phases 3–4)."""
     resolved_settings = settings or load_settings(env_file=None)
     if audit_store is not None and not isinstance(audit_store, AuditStore):
         raise TypeError("audit_store must implement the AuditStore protocol.")
+    if task_manager is not None and not isinstance(task_manager, LocalTaskManager):
+        raise TypeError("task_manager must be a LocalTaskManager instance.")
 
     auth_config = LocalApiAuthConfig.resolve(
         settings=resolved_settings,
@@ -104,15 +118,26 @@ def create_app(
     # Always register the resolved API token so it can never leak in error responses.
     resolved_redactor.register_secret(auth_config.token)
 
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            mgr: LocalTaskManager | None = _app.state.task_manager
+            if mgr is not None:
+                mgr.shutdown()
+
     app = FastAPI(
         title="JARVIS AI Local Control Plane",
         version="0.6.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.state.settings = resolved_settings
     app.state.audit_store = audit_store
+    app.state.task_manager = task_manager
     app.state.redactor = resolved_redactor
     app.state.auth_config = auth_config
 
@@ -136,6 +161,28 @@ def create_app(
             message=exc.message,
             redactor=resolved_redactor,
             detail=exc.detail,
+        )
+
+    @app.exception_handler(TaskManagerError)
+    async def _handle_task_manager_error(
+        _request: Request, exc: TaskManagerError
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=exc.status_code,
+            error_code=exc.error_code,
+            message=str(exc),
+            redactor=resolved_redactor,
+        )
+
+    @app.exception_handler(ApprovalBrokerError)
+    async def _handle_approval_broker_error(
+        _request: Request, exc: ApprovalBrokerError
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=exc.status_code,
+            error_code=exc.error_code,
+            message=str(exc),
+            redactor=resolved_redactor,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -209,9 +256,81 @@ def create_app(
             )
         return store
 
+    def _require_task_manager() -> LocalTaskManager:
+        mgr: LocalTaskManager | None = app.state.task_manager
+        if mgr is None:
+            raise ApiHttpError(
+                status_code=503,
+                error_code="TASK_MANAGER_UNAVAILABLE",
+                message="Local task manager is not configured.",
+            )
+        return mgr
+
     @app.get("/api/v1/health", response_model=HealthResponse)
     def get_health() -> HealthResponse:
         return HealthResponse()
+
+    @app.post(
+        "/api/v1/tasks",
+        response_model=TaskStatusResponse,
+        status_code=202,
+        dependencies=[Depends(_require_token)],
+    )
+    def submit_task(
+        body: SubmitTaskRequest,
+        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
+    ) -> TaskStatusResponse:
+        return manager.submit_task(body)
+
+    @app.get(
+        "/api/v1/tasks/{task_id}",
+        response_model=TaskStatusResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def get_task_status(
+        task_id: str,
+        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
+    ) -> TaskStatusResponse:
+        return manager.get_task_status(task_id)
+
+    @app.get(
+        "/api/v1/approvals/pending",
+        response_model=PendingApprovalsResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def list_pending_approvals(
+        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
+    ) -> PendingApprovalsResponse:
+        items = manager.broker.list_pending()
+        return PendingApprovalsResponse(items=items, count=len(items))
+
+    @app.post(
+        "/api/v1/approvals/{approval_id}",
+        response_model=ApprovalDecisionAckResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def submit_approval_decision(
+        approval_id: str,
+        body: ApprovalDecisionRequest,
+        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
+    ) -> ApprovalDecisionAckResponse:
+        return manager.broker.submit_decision(
+            approval_id,
+            body,
+            redactor=resolved_redactor,
+        )
+
+    @app.post(
+        "/api/v1/sessions/{session_id}/emergency-stop",
+        response_model=EmergencyStopResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def trigger_emergency_stop(
+        session_id: str,
+        body: EmergencyStopRequest,
+        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
+    ) -> EmergencyStopResponse:
+        return manager.trigger_emergency_stop(session_id, reason=body.reason)
 
     @app.get(
         "/api/v1/sessions/{session_id}",

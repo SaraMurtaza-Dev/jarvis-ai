@@ -3,6 +3,7 @@
 from jarvis.api.app import ApiHttpError, create_app
 from jarvis.api.approvals import ApprovalBrokerError, HttpApprovalGate, PendingApprovalBroker
 from jarvis.api.auth import LocalApiAuthConfig, is_loopback_host, verify_api_token
+from jarvis.api.manager import LocalTaskManager, TaskManagerError
 from jarvis.api.schemas import (
     ApiErrorResponse,
     ApiTaskState,
@@ -34,11 +35,13 @@ __all__ = [
     "HealthResponse",
     "HttpApprovalGate",
     "LocalApiAuthConfig",
+    "LocalTaskManager",
     "PendingApprovalBroker",
     "PendingApprovalView",
     "PendingApprovalsResponse",
     "RunListResponse",
     "SubmitTaskRequest",
+    "TaskManagerError",
     "TaskStatusResponse",
     "create_app",
     "is_loopback_host",
