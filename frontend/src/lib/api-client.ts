@@ -16,8 +16,14 @@ import type {
   StoredSessionRecord,
   StoredTaskRunDetail,
   SubmitTaskRequest,
+  SubmitVoiceTurnRequest,
   TaskRunStatus,
   TaskStatusResponse,
+  VoiceConsentStatus,
+  VoiceConsentUpdateRequest,
+  VoiceSessionSnapshot,
+  VoiceStopRequest,
+  VoiceTurnResult,
 } from "@/lib/types";
 
 export class JarvisApiError extends Error {
@@ -277,6 +283,58 @@ export function deleteSession(
 
 export function purgeRetention(signal?: AbortSignal): Promise<PurgeResult> {
   return jarvisFetch<PurgeResult>("retention/purge", {
+    method: "POST",
+    signal,
+  });
+}
+
+export function getVoiceStatus(
+  taskId?: string,
+  signal?: AbortSignal
+): Promise<VoiceSessionSnapshot> {
+  const qs = new URLSearchParams();
+  if (taskId?.trim()) qs.set("task_id", taskId.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return jarvisFetch<VoiceSessionSnapshot>(`voice/status${suffix}`, { signal });
+}
+
+export function updateVoiceConsent(
+  request: VoiceConsentUpdateRequest,
+  signal?: AbortSignal
+): Promise<VoiceConsentStatus> {
+  return jarvisFetch<VoiceConsentStatus>("voice/consent", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function submitVoiceTurn(
+  request: SubmitVoiceTurnRequest,
+  signal?: AbortSignal
+): Promise<VoiceTurnResult> {
+  return jarvisFetch<VoiceTurnResult>("voice/turns", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function stopVoiceSession(
+  request: VoiceStopRequest = {},
+  signal?: AbortSignal
+): Promise<VoiceSessionSnapshot> {
+  return jarvisFetch<VoiceSessionSnapshot>("voice/stop", {
+    method: "POST",
+    body: request,
+    signal,
+  });
+}
+
+export function resetVoiceSession(
+  signal?: AbortSignal
+): Promise<VoiceSessionSnapshot> {
+  return jarvisFetch<VoiceSessionSnapshot>("voice/reset", {
     method: "POST",
     signal,
   });

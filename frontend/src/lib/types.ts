@@ -320,3 +320,122 @@ export type UiDataStatus =
   | "offline"
   | "error"
   | "stale";
+
+export type VoiceSessionState =
+  | "idle"
+  | "armed"
+  | "capturing"
+  | "streaming"
+  | "processing"
+  | "stopped"
+  | "error";
+
+export type VoiceTurnStatus =
+  | "completed"
+  | "cancelled"
+  | "consent_denied"
+  | "emergency_stopped"
+  | "timed_out"
+  | "failed";
+
+export type VoiceReasonCode =
+  | "turn_completed"
+  | "user_cancelled"
+  | "consent_required"
+  | "consent_revoked"
+  | "emergency_stop"
+  | "turn_timeout"
+  | "session_timeout"
+  | "audio_limit_exceeded"
+  | "provider_error"
+  | "provider_unavailable"
+  | "active_session_conflict"
+  | "invalid_state_transition";
+
+export type VoiceConsentScope =
+  | "local_microphone_capture"
+  | "send_audio_to_gemini";
+
+export interface AudioFormatSpec {
+  readonly encoding: "pcm_s16le";
+  readonly sample_rate_hz: 16000 | 24000;
+  readonly channels: 1;
+  readonly sample_width_bytes: 2;
+}
+
+export interface VoiceConsentStatus {
+  readonly session_id: string;
+  readonly task_id: string;
+  readonly local_microphone_capture: boolean;
+  readonly send_audio_to_gemini: boolean;
+  readonly emergency_stop_active: boolean;
+  readonly updated_at: string;
+}
+
+export interface VoiceTaskDraft {
+  readonly draft_id: string;
+  readonly session_id: string;
+  readonly task_id: string;
+  readonly redacted_task_description: string;
+  readonly suggested_app: string | null;
+  readonly requires_human_review: true;
+  readonly created_at: string;
+}
+
+export interface VoiceTurnMetadata {
+  readonly turn_id: string;
+  readonly session_id: string;
+  readonly task_id: string;
+  readonly status: VoiceTurnStatus;
+  readonly reason_code: VoiceReasonCode;
+  readonly provider_name: string;
+  readonly model_name: string;
+  readonly audio_bytes_sent: number;
+  readonly audio_bytes_received: number;
+  readonly duration_ms: number;
+  readonly latency_ms: number;
+  readonly draft_created: boolean;
+  readonly error_message: string | null;
+  readonly started_at: string;
+  readonly finished_at: string;
+}
+
+export interface VoiceTurnResult {
+  readonly metadata: VoiceTurnMetadata;
+  readonly redacted_user_transcript: string;
+  readonly redacted_assistant_reply: string;
+  readonly task_draft: VoiceTaskDraft | null;
+}
+
+export interface VoiceSessionSnapshot {
+  readonly session_id: string | null;
+  readonly task_id: string | null;
+  readonly state: VoiceSessionState;
+  readonly consent: VoiceConsentStatus | null;
+  readonly active_turn_id: string | null;
+  readonly provider_name: string;
+  readonly real_input_actions_enabled: false;
+  readonly voice_approvals_enabled: false;
+  readonly recent_turns: readonly VoiceTurnMetadata[];
+  readonly updated_at: string;
+}
+
+export interface VoiceConsentUpdateRequest {
+  readonly task_id: string;
+  readonly scope: VoiceConsentScope;
+  readonly granted: boolean;
+  readonly actor?: string;
+}
+
+export interface SubmitVoiceTurnRequest {
+  readonly turn_id: string;
+  readonly task_id: string;
+  readonly audio_base64: string;
+  readonly audio_format?: AudioFormatSpec;
+  readonly max_turn_seconds?: number;
+  readonly request_audio_reply?: false;
+}
+
+export interface VoiceStopRequest {
+  readonly reason?: string;
+}

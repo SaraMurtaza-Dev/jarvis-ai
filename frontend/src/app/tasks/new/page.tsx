@@ -1,10 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { JarvisApiError, submitTask } from "@/lib/api-client";
 import { writeActiveTaskRef } from "@/lib/session-ref";
+import { consumeVoiceDraftRef } from "@/lib/voice-draft-ref";
 import type { AllowedAction, SubmitTaskRequest } from "@/lib/types";
 
 const SAFE_ACTIONS: readonly { value: AllowedAction; label: string }[] = [
@@ -34,6 +35,20 @@ export default function NewTaskPage() {
   const [submitting, setSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<JarvisApiError | null>(null);
+  const [loadedDraftId, setLoadedDraftId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const draft = consumeVoiceDraftRef();
+    if (!draft) return;
+    setTaskDescription(draft.redactedTaskDescription);
+    if (draft.suggestedApp) {
+      setAuthorizedApp(draft.suggestedApp);
+      setAllowedAppsRaw(draft.suggestedApp);
+    }
+    // Never auto-authorize or auto-submit a voice-drafted task.
+    setExplicitHumanAuth(false);
+    setLoadedDraftId(draft.draftId);
+  }, []);
 
   const toggleAction = (action: AllowedAction) => {
     setAllowedActions((prev) =>
@@ -125,10 +140,10 @@ export default function NewTaskPage() {
         err instanceof JarvisApiError
           ? err
           : new JarvisApiError({
-              status: 0,
-              errorCode: "UNEXPECTED_ERROR",
-              message: "Failed to submit task.",
-            });
+            status: 0,
+            errorCode: "UNEXPECTED_ERROR",
+            message: "Failed to submit task.",
+          });
       setApiError(apiErr);
     } finally {
       setSubmitting(false);
@@ -146,6 +161,18 @@ export default function NewTaskPage() {
           (per-action approval) is the default. Real mouse/keyboard input remains disabled.
         </p>
       </div>
+
+      {loadedDraftId && (
+        <div
+          role="status"
+          data-testid="voice-draft-loaded-banner"
+          className="rounded-xl border border-sky-700/70 bg-sky-950/40 p-4 text-sm text-sky-200"
+        >
+          Loaded non-authoritative voice draft{" "}
+          <span className="font-mono font-semibold">{loadedDraftId}</span>. Review all
+          fields and explicitly confirm human authorization before submitting.
+        </div>
+      )}
 
       {validationError && (
         <div
