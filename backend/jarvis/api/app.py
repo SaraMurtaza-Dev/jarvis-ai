@@ -14,6 +14,7 @@ Phase 3 scope:
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -40,10 +41,14 @@ from jarvis.api.schemas import (
     PendingApprovalsResponse,
     RunListResponse,
     SubmitTaskRequest,
+    SubmitVoiceTurnRequest,
     TaskStatusResponse,
+    VoiceConsentUpdateRequest,
+    VoiceStopRequest,
 )
 from jarvis.config import JarvisSettings, load_settings
 from jarvis.orchestrator.models import LoopStage, TaskRunStatus
+from jarvis.safety.consent import ConsentScope
 from jarvis.safety.redaction import SensitiveDataRedactor
 from jarvis.storage.base import AuditStore, StorageError, StorageSecurityError
 from jarvis.storage.models import (
@@ -52,6 +57,15 @@ from jarvis.storage.models import (
     StoredTaskRunDetail,
 )
 from jarvis.storage.sqlite import MAX_QUERY_LIMIT
+from jarvis.voice.base import VoiceProviderError, VoiceStateError
+from jarvis.voice.models import (
+    VoiceConsentStatus,
+    VoiceReasonCode,
+    VoiceSessionSnapshot,
+    VoiceTurnResult,
+    VoiceTurnStatus,
+)
+from jarvis.voice.session import VoiceSessionManager
 
 
 class ApiHttpError(Exception):
@@ -95,16 +109,19 @@ def create_app(
     settings: JarvisSettings | None = None,
     audit_store: AuditStore | None = None,
     task_manager: LocalTaskManager | None = None,
+    voice_manager: VoiceSessionManager | None = None,
     redactor: SensitiveDataRedactor | None = None,
     api_token: str | None = None,
     allow_test_host: bool = False,
 ) -> FastAPI:
-    """Create the local-first JARVIS FastAPI application (Milestone 9 Phases 3–4)."""
+    """Create the local-first JARVIS FastAPI application (Milestones 9 & 11)."""
     resolved_settings = settings or load_settings(env_file=None)
     if audit_store is not None and not isinstance(audit_store, AuditStore):
         raise TypeError("audit_store must implement the AuditStore protocol.")
     if task_manager is not None and not isinstance(task_manager, LocalTaskManager):
-        raise TypeError("task_manager must be a LocalTaskManager instance.")
+        raise TypeError("task_manager must implement LocalTaskManager.")
+    if voice_manager is not None and not isinstance(voice_manager, VoiceSessionManager):
+        raise TypeError("voice_manager must be a VoiceSessionManager instance.")
 
     auth_config = LocalApiAuthConfig.resolve(
         settings=resolved_settings,
@@ -126,6 +143,9 @@ def create_app(
             mgr: LocalTaskManager | None = _app.state.task_manager
             if mgr is not None:
                 mgr.shutdown()
+            vmgr: VoiceSessionManager | None = _app.state.voice_manager
+            if vmgr is not None:
+                vmgr.shutdown()
 
     app = FastAPI(
         title="JARVIS AI Local Control Plane",
@@ -138,6 +158,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.audit_store = audit_store
     app.state.task_manager = task_manager
+    app.state.voice_manager = voice_manager
     app.state.redactor = resolved_redactor
     app.state.auth_config = auth_config
 
@@ -181,6 +202,33 @@ def create_app(
         return _error_response(
             status_code=exc.status_code,
             error_code=exc.error_code,
+            message=str(exc),
+            redactor=resolved_redactor,
+        )
+
+    @app.exception_handler(VoiceStateError)
+    async def _handle_voice_state_error(
+        _request: Request, exc: VoiceStateError
+    ) -> JSONResponse:
+        code_map = {
+            VoiceReasonCode.EMERGENCY_STOP: "EMERGENCY_STOP_ACTIVE",
+            VoiceReasonCode.ACTIVE_SESSION_CONFLICT: "ACTIVE_VOICE_SESSION_CONFLICT",
+            VoiceReasonCode.INVALID_STATE_TRANSITION: "INVALID_STATE_TRANSITION",
+        }
+        return _error_response(
+            status_code=409,
+            error_code=code_map.get(exc.reason_code, "VOICE_STATE_CONFLICT"),
+            message=str(exc),
+            redactor=resolved_redactor,
+        )
+
+    @app.exception_handler(VoiceProviderError)
+    async def _handle_voice_provider_error(
+        _request: Request, exc: VoiceProviderError
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=502,
+            error_code="VOICE_PROVIDER_ERROR",
             message=str(exc),
             redactor=resolved_redactor,
         )
@@ -328,9 +376,179 @@ def create_app(
     def trigger_emergency_stop(
         session_id: str,
         body: EmergencyStopRequest,
-        manager: Annotated[LocalTaskManager, Depends(_require_task_manager)],
     ) -> EmergencyStopResponse:
-        return manager.trigger_emergency_stop(session_id, reason=body.reason)
+        tmgr: LocalTaskManager | None = app.state.task_manager
+        vmgr: VoiceSessionManager | None = app.state.voice_manager
+        if tmgr is not None:
+            try:
+                response = tmgr.trigger_emergency_stop(session_id, reason=body.reason)
+            except TaskManagerError as exc:
+                if not (
+                    exc.status_code == 404
+                    and vmgr is not None
+                    and vmgr.session_id == session_id
+                ):
+                    raise
+            else:
+                if vmgr is not None and vmgr.session_id == session_id:
+                    vmgr.trigger_emergency_stop(reason=body.reason)
+                return response
+
+        if vmgr is not None and vmgr.session_id == session_id:
+            scrubbed_reason = resolved_redactor.redact_text(body.reason)
+            vmgr.trigger_emergency_stop(reason=scrubbed_reason)
+            triggered_at = datetime.now(UTC)
+            persisted = False
+            persistence_failed = False
+            persistence_error: str | None = None
+            store: AuditStore | None = app.state.audit_store
+            if store is not None:
+                try:
+                    store.record_emergency_stop(
+                        session_id,
+                        reason=scrubbed_reason,
+                        triggered_at=triggered_at,
+                    )
+                    persisted = True
+                except Exception as exc:  # noqa: BLE001
+                    persistence_failed = True
+                    persistence_error = resolved_redactor.redact_text(
+                        f"Emergency stop persistence failed: {exc}"
+                    )
+            return EmergencyStopResponse(
+                session_id=session_id,
+                emergency_stop_triggered=True,
+                reason=scrubbed_reason,
+                triggered_at=triggered_at,
+                persisted=persisted,
+                persistence_failed=persistence_failed,
+                persistence_error=persistence_error,
+            )
+
+        raise ApiHttpError(
+            status_code=503,
+            error_code="TASK_MANAGER_UNAVAILABLE",
+            message="Local task execution manager is not configured.",
+        )
+
+    def _require_voice_manager() -> VoiceSessionManager:
+        vmgr: VoiceSessionManager | None = app.state.voice_manager
+        if vmgr is None:
+            raise ApiHttpError(
+                status_code=503,
+                error_code="VOICE_DISABLED",
+                message="Voice control plane is not enabled.",
+            )
+        return vmgr
+
+    @app.get(
+        "/api/v1/voice/status",
+        response_model=VoiceSessionSnapshot,
+        dependencies=[Depends(_require_token)],
+    )
+    def get_voice_status(
+        vmgr: Annotated[VoiceSessionManager, Depends(_require_voice_manager)],
+        task_id: str | None = None,
+    ) -> VoiceSessionSnapshot:
+        cleaned_task_id: str | None = None
+        if task_id is not None:
+            cleaned_task_id = task_id.strip()
+            if not cleaned_task_id:
+                raise ApiHttpError(
+                    status_code=422,
+                    error_code="VALIDATION_ERROR",
+                    message="task_id query parameter must not be blank.",
+                )
+        return vmgr.snapshot(task_id=cleaned_task_id)
+
+    @app.post(
+        "/api/v1/voice/consent",
+        response_model=VoiceConsentStatus,
+        dependencies=[Depends(_require_token)],
+    )
+    def update_voice_consent(
+        body: VoiceConsentUpdateRequest,
+        vmgr: Annotated[VoiceSessionManager, Depends(_require_voice_manager)],
+    ) -> VoiceConsentStatus:
+        scope = ConsentScope(body.scope)
+        try:
+            if body.granted:
+                vmgr.grant_consent(body.task_id, scope, granted_by=body.actor)
+            else:
+                vmgr.revoke_consent(body.task_id, scope, revoked_by=body.actor)
+        except PermissionError as exc:
+            raise ApiHttpError(
+                status_code=409,
+                error_code="EMERGENCY_STOP_ACTIVE",
+                message=str(exc),
+            ) from None
+        return vmgr.get_consent_status(body.task_id)
+
+    @app.post(
+        "/api/v1/voice/turns",
+        response_model=VoiceTurnResult,
+        dependencies=[Depends(_require_token)],
+    )
+    def submit_voice_turn(
+        body: SubmitVoiceTurnRequest,
+        vmgr: Annotated[VoiceSessionManager, Depends(_require_voice_manager)],
+    ) -> VoiceTurnResult:
+        turn_request = body.to_voice_turn_request(session_id=vmgr.session_id)
+        result = vmgr.submit_turn(turn_request)
+        status = result.metadata.status
+        code = result.metadata.reason_code
+        if status in (VoiceTurnStatus.COMPLETED, VoiceTurnStatus.CANCELLED):
+            return result
+        if status == VoiceTurnStatus.CONSENT_DENIED:
+            raise ApiHttpError(
+                status_code=403,
+                error_code="CONSENT_REQUIRED",
+                message=result.metadata.error_message or "Explicit voice consent is required.",
+            )
+        if status == VoiceTurnStatus.EMERGENCY_STOPPED:
+            raise ApiHttpError(
+                status_code=409,
+                error_code="EMERGENCY_STOP_ACTIVE",
+                message=result.metadata.error_message or "Emergency stop is active.",
+            )
+        if status == VoiceTurnStatus.TIMED_OUT:
+            raise ApiHttpError(
+                status_code=504,
+                error_code="VOICE_TIMEOUT",
+                message=result.metadata.error_message or "Voice turn timed out.",
+            )
+        if code == VoiceReasonCode.PROVIDER_UNAVAILABLE:
+            raise ApiHttpError(
+                status_code=503,
+                error_code="VOICE_PROVIDER_UNAVAILABLE",
+                message=result.metadata.error_message or "Voice provider is unavailable.",
+            )
+        raise ApiHttpError(
+            status_code=502,
+            error_code="VOICE_PROVIDER_ERROR",
+            message=result.metadata.error_message or "Voice provider failed.",
+        )
+
+    @app.post(
+        "/api/v1/voice/stop",
+        response_model=VoiceSessionSnapshot,
+        dependencies=[Depends(_require_token)],
+    )
+    def stop_voice_session(
+        body: VoiceStopRequest,
+        vmgr: Annotated[VoiceSessionManager, Depends(_require_voice_manager)],
+    ) -> VoiceSessionSnapshot:
+        return vmgr.stop(reason=body.reason)
+
+    @app.post(
+        "/api/v1/voice/reset",
+        response_model=VoiceSessionSnapshot,
+        dependencies=[Depends(_require_token)],
+    )
+    def reset_voice_session(
+        vmgr: Annotated[VoiceSessionManager, Depends(_require_voice_manager)],
+    ) -> VoiceSessionSnapshot:
+        return vmgr.reset()
 
     @app.get(
         "/api/v1/sessions/{session_id}",

@@ -18,7 +18,10 @@ from jarvis.api.schemas import (
     PendingApprovalView,
     RunListResponse,
     SubmitTaskRequest,
+    SubmitVoiceTurnRequest,
     TaskStatusResponse,
+    VoiceConsentUpdateRequest,
+    VoiceStopRequest,
 )
 
 __all__ = [
@@ -41,8 +44,11 @@ __all__ = [
     "PendingApprovalsResponse",
     "RunListResponse",
     "SubmitTaskRequest",
+    "SubmitVoiceTurnRequest",
     "TaskManagerError",
     "TaskStatusResponse",
+    "VoiceConsentUpdateRequest",
+    "VoiceStopRequest",
     "create_app",
     "is_loopback_host",
     "verify_api_token",

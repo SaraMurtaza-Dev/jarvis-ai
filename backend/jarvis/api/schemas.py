@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -13,8 +16,18 @@ from jarvis.safety.redaction import SensitiveDataRedactor
 from jarvis.schemas import ApprovalStatus
 from jarvis.storage.models import StoredTaskRunSummary
 from jarvis.storage.sqlite import MAX_QUERY_LIMIT
+from jarvis.voice.models import (
+    MAX_AUDIO_CHUNK_BYTES,
+    MAX_TURN_AUDIO_BYTES,
+    MAX_TURN_DURATION_SECONDS,
+    MIN_TURN_DURATION_SECONDS,
+    AudioChunk,
+    AudioFormatSpec,
+    VoiceTurnRequest,
+)
 
 _DEFAULT_REDACTOR = SensitiveDataRedactor()
+MAX_AUDIO_BASE64_LENGTH = 2_600_000
 
 
 class ApiTaskState(StrEnum):
@@ -334,3 +347,147 @@ class ApiErrorResponse(BaseModel):
     @classmethod
     def _redact_message(cls, value: str) -> str:
         return _DEFAULT_REDACTOR.redact_text(value)
+
+
+class VoiceConsentUpdateRequest(BaseModel):
+    """Explicit grant or revocation of a single separated voice consent scope."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task_id: str = Field(min_length=1)
+    scope: Literal["local_microphone_capture", "send_audio_to_gemini"]
+    granted: bool
+    actor: str = Field(default="user", min_length=1)
+
+    @field_validator("task_id", "actor")
+    @classmethod
+    def _non_blank_fields(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be blank.")
+        return cleaned
+
+    @field_validator("granted", mode="before")
+    @classmethod
+    def _strict_granted_bool(cls, value: Any) -> bool:
+        if type(value) is not bool:
+            raise ValueError("granted must be a boolean.")
+        return value
+
+
+class SubmitVoiceTurnRequest(BaseModel):
+    """Bounded push-to-talk voice turn payload decoded strictly in memory."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    turn_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    audio_base64: str = Field(min_length=1, max_length=MAX_AUDIO_BASE64_LENGTH)
+    audio_format: AudioFormatSpec = Field(default_factory=AudioFormatSpec)
+    max_turn_seconds: int = Field(
+        default=MAX_TURN_DURATION_SECONDS,
+        ge=MIN_TURN_DURATION_SECONDS,
+        le=MAX_TURN_DURATION_SECONDS,
+    )
+    request_audio_reply: Literal[False] = False
+
+    @field_validator("turn_id", "task_id")
+    @classmethod
+    def _non_blank_ids(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field must not be blank.")
+        return cleaned
+
+    @field_validator("max_turn_seconds", mode="before")
+    @classmethod
+    def _strict_max_turn_seconds(cls, value: Any) -> int:
+        if type(value) is not int or not (
+            MIN_TURN_DURATION_SECONDS <= value <= MAX_TURN_DURATION_SECONDS
+        ):
+            raise ValueError(
+                f"max_turn_seconds must be an integer between "
+                f"{MIN_TURN_DURATION_SECONDS} and {MAX_TURN_DURATION_SECONDS}."
+            )
+        return value
+
+    @field_validator("request_audio_reply", mode="before")
+    @classmethod
+    def _strict_false_audio_reply(cls, value: Any) -> Literal[False]:
+        if type(value) is not bool or value is not False:
+            raise ValueError("request_audio_reply must be boolean False.")
+        return False
+
+    def _decode_pcm_bytes(self) -> bytes:
+        cleaned = self.audio_base64.strip()
+        if not cleaned:
+            raise ValueError("audio_base64 must not be blank.")
+        try:
+            raw = base64.b64decode(cleaned, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("audio_base64 is not valid base64.") from exc
+        if not raw:
+            raise ValueError("Decoded audio payload must not be empty.")
+        if len(raw) > MAX_TURN_AUDIO_BYTES:
+            raise ValueError(
+                f"Decoded audio payload ({len(raw)} bytes) exceeds maximum allowed "
+                f"({MAX_TURN_AUDIO_BYTES} bytes)."
+            )
+        frame_bytes = self.audio_format.frame_size_bytes
+        if len(raw) % frame_bytes != 0:
+            raise ValueError(
+                f"Decoded PCM length ({len(raw)}) must be a multiple of {frame_bytes} bytes."
+            )
+        duration_seconds = len(raw) / self.audio_format.bytes_per_second
+        if duration_seconds > float(self.max_turn_seconds):
+            raise ValueError(
+                f"Decoded PCM duration ({duration_seconds:.3f}s) exceeds "
+                f"max_turn_seconds ({self.max_turn_seconds}s)."
+            )
+        return raw
+
+    @model_validator(mode="after")
+    def _validate_decoded_audio(self) -> SubmitVoiceTurnRequest:
+        self._decode_pcm_bytes()
+        return self
+
+    def to_voice_turn_request(self, *, session_id: str) -> VoiceTurnRequest:
+        """Decode base64 into bounded in-memory AudioChunks without echoing raw audio."""
+        raw = self._decode_pcm_bytes()
+        now = datetime.now(UTC)
+        chunks: list[AudioChunk] = []
+        seq = 0
+        for offset in range(0, len(raw), MAX_AUDIO_CHUNK_BYTES):
+            chunks.append(
+                AudioChunk(
+                    sequence_number=seq,
+                    pcm_bytes=raw[offset : offset + MAX_AUDIO_CHUNK_BYTES],
+                    audio_format=self.audio_format,
+                    captured_at=now,
+                )
+            )
+            seq += 1
+        return VoiceTurnRequest(
+            turn_id=self.turn_id,
+            session_id=session_id,
+            task_id=self.task_id,
+            audio_chunks=tuple(chunks),
+            max_turn_seconds=self.max_turn_seconds,
+            request_audio_reply=False,
+        )
+
+
+class VoiceStopRequest(BaseModel):
+    """Explicit operator request to stop the active voice session."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    reason: str = Field(default="User stopped voice session", min_length=1)
+
+    @field_validator("reason")
+    @classmethod
+    def _clean_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("reason must not be blank.")
+        return _DEFAULT_REDACTOR.redact_text(cleaned)

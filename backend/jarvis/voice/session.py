@@ -290,6 +290,20 @@ class VoiceSessionManager:
                 self._transition_locked(VoiceSessionState.STOPPED)
         return self.snapshot()
 
+    def trigger_emergency_stop(
+        self,
+        *,
+        reason: str = "Emergency stop triggered.",
+    ) -> VoiceSessionSnapshot:
+        """Idempotently latch emergency stop, cancel any active turn, and lock STOPPED."""
+        scrubbed_reason = self._redactor.redact_text(reason)
+        self._emergency_stop.trigger(scrubbed_reason)
+        with self._state_lock:
+            if self._active_cancel_event is not None:
+                self._active_cancel_event.set()
+            self._state = VoiceSessionState.STOPPED
+        return self.snapshot()
+
     def reset(self) -> VoiceSessionSnapshot:
         """Return a STOPPED or ERROR voice session to IDLE if emergency stop is clear."""
         with self._state_lock:
