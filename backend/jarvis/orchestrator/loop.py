@@ -77,6 +77,7 @@ from jarvis.schemas import (
     StepOutcomeStatus,
     TargetStateSnapshot,
 )
+from jarvis.storage.base import AuditPersistenceError, AuditStore
 
 MAX_OUTSTANDING_MODEL_WORKERS: Final[int] = 2
 MAX_ALLOWED_MODEL_RETRIES: Final[int] = 2
@@ -175,6 +176,7 @@ class ExecutionLoopOrchestrator:
         desktop_executor: MacOSDesktopExecutor,
         authorization: RealDesktopAuthorization,
         consent_manager: ConsentManager | None = None,
+        audit_store: AuditStore | None = None,
         limiter: ExecutionLimiter | None = None,
         redactor: SensitiveDataRedactor | None = None,
         max_steps: int | None = None,
@@ -248,6 +250,8 @@ class ExecutionLoopOrchestrator:
             raise ValueError(
                 "PermissionEngine effective_allowed_apps must contain at least one allowed app."
             )
+        if audit_store is not None and not isinstance(audit_store, AuditStore):
+            raise TypeError("audit_store must implement the AuditStore protocol.")
 
         self._task_id = cleaned_task_id
         self._settings = settings
@@ -259,6 +263,8 @@ class ExecutionLoopOrchestrator:
         self._desktop_executor = desktop_executor
         self._authorization = authorization
         self._consent_manager = consent_manager
+        self._audit_store = audit_store
+        self._last_persisted_run_id: str | None = None
         self._redactor = redactor or SensitiveDataRedactor.from_settings(settings)
         self._redacted_task_description = self._redactor.redact_text(cleaned_desc)
         self._limiter = limiter or ExecutionLimiter.from_settings(settings, clock=clock)
@@ -287,6 +293,11 @@ class ExecutionLoopOrchestrator:
     def effective_max_steps(self) -> int:
         """Effective step limit after clamping to `settings.jarvis_max_steps`."""
         return self._effective_max_steps
+
+    @property
+    def last_persisted_run_id(self) -> str | None:
+        """Persisted SQLite run_id from the most recent completed run, or None."""
+        return self._last_persisted_run_id
 
     def _emit_event(
         self,
@@ -701,6 +712,7 @@ class ExecutionLoopOrchestrator:
             self._run_lock.release()
 
     def _execute_loop(self) -> TaskRunResult:
+        self._last_persisted_run_id = None
         started_at = self._clock()
         run_t0 = self._monotonic()
 
@@ -1278,7 +1290,7 @@ class ExecutionLoopOrchestrator:
             detail=redacted_reason,
         )
 
-        return TaskRunResult(
+        result = TaskRunResult(
             session_id=self.session_id,
             task_id=self._task_id,
             redacted_task_description=self._redacted_task_description,
@@ -1296,3 +1308,33 @@ class ExecutionLoopOrchestrator:
             started_at=started_at,
             finished_at=finished_at,
         )
+
+        if self._audit_store is not None:
+            persistence_error: AuditPersistenceError | None = None
+            persisted_id: Any = None
+            try:
+                persisted_id = self._audit_store.save_task_run(
+                    result,
+                    authorized_by=self._emergency_stop.authorized_by,
+                    emergency_stop_triggered=self._emergency_stop.is_triggered,
+                    emergency_stop_reason=self._emergency_stop.reason,
+                    emergency_stop_at=self._emergency_stop.triggered_at,
+                )
+            except Exception as exc:  # noqa: BLE001
+                redacted_err = self._redactor.redact_text(str(exc))
+                persistence_error = AuditPersistenceError(
+                    f"Failed to persist Level 1 task run '{self._task_id}' "
+                    f"({type(exc).__name__}: {redacted_err}).",
+                    run_result=result,
+                )
+            if persistence_error is not None:
+                raise persistence_error
+            if not isinstance(persisted_id, str) or not persisted_id.strip():
+                raise AuditPersistenceError(
+                    f"Failed to persist Level 1 task run '{self._task_id}': "
+                    "audit_store.save_task_run returned an invalid run_id.",
+                    run_result=result,
+                )
+            self._last_persisted_run_id = persisted_id
+
+        return result

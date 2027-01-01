@@ -92,6 +92,7 @@ from jarvis.schemas import (
     StepOutcomeStatus,
     TargetStateSnapshot,
 )
+from jarvis.storage.base import AuditPersistenceError, AuditStore
 
 
 def _utc_now() -> datetime:
@@ -151,6 +152,7 @@ class BoundedPlanOrchestrator:
         approval_gate: TerminalApprovalGate,
         desktop_executor: MacOSDesktopExecutor,
         authorization: RealDesktopAuthorization,
+        audit_store: AuditStore | None = None,
         limiter: ExecutionLimiter | None = None,
         redactor: SensitiveDataRedactor | None = None,
         max_steps: int | None = None,
@@ -238,6 +240,8 @@ class BoundedPlanOrchestrator:
             or poll_interval_seconds <= 0
         ):
             raise ValueError("poll_interval_seconds must be > 0.")
+        if audit_store is not None and not isinstance(audit_store, AuditStore):
+            raise TypeError("audit_store must implement the AuditStore protocol.")
 
         self._task_id = cleaned_task_id
         self._settings = settings
@@ -249,6 +253,8 @@ class BoundedPlanOrchestrator:
         self._approval_gate = approval_gate
         self._desktop_executor = desktop_executor
         self._authorization = authorization
+        self._audit_store = audit_store
+        self._last_persisted_run_id: str | None = None
         self._redactor = redactor or SensitiveDataRedactor.from_settings(settings)
         self._redacted_task_description = self._redactor.redact_text(cleaned_desc)
         self._limiter = limiter or ExecutionLimiter.from_settings(settings, clock=clock)
@@ -283,6 +289,11 @@ class BoundedPlanOrchestrator:
     def effective_max_steps(self) -> int:
         """Effective step cap clamped across opt-in, caller override, and settings."""
         return self._effective_max_steps
+
+    @property
+    def last_persisted_run_id(self) -> str | None:
+        """Persisted SQLite run_id from the most recent completed plan run, or None."""
+        return self._last_persisted_run_id
 
     def _emit_event(
         self,
@@ -683,6 +694,7 @@ class BoundedPlanOrchestrator:
             self._run_lock.release()
 
     def _execute_plan_lifecycle(self) -> PlanRunResult:
+        self._last_persisted_run_id = None
         started_at = self._clock()
         run_t0 = self._monotonic()
 
@@ -1365,7 +1377,7 @@ class BoundedPlanOrchestrator:
             detail=redacted_reason,
         )
 
-        return PlanRunResult(
+        result = PlanRunResult(
             session_id=self.session_id,
             task_id=self._task_id,
             redacted_task_description=self._redacted_task_description,
@@ -1387,3 +1399,33 @@ class BoundedPlanOrchestrator:
             started_at=started_at,
             finished_at=finished_at,
         )
+
+        if self._audit_store is not None:
+            persistence_error: AuditPersistenceError | None = None
+            persisted_id: Any = None
+            try:
+                persisted_id = self._audit_store.save_plan_run(
+                    result,
+                    authorized_by=self._emergency_stop.authorized_by,
+                    emergency_stop_triggered=self._emergency_stop.is_triggered,
+                    emergency_stop_reason=self._emergency_stop.reason,
+                    emergency_stop_at=self._emergency_stop.triggered_at,
+                )
+            except Exception as exc:  # noqa: BLE001
+                redacted_err = self._redactor.redact_text(str(exc))
+                persistence_error = AuditPersistenceError(
+                    f"Failed to persist Level 2 plan run '{self._task_id}' "
+                    f"({type(exc).__name__}: {redacted_err}).",
+                    run_result=result,
+                )
+            if persistence_error is not None:
+                raise persistence_error
+            if not isinstance(persisted_id, str) or not persisted_id.strip():
+                raise AuditPersistenceError(
+                    f"Failed to persist Level 2 plan run '{self._task_id}': "
+                    "audit_store.save_plan_run returned an invalid run_id.",
+                    run_result=result,
+                )
+            self._last_persisted_run_id = persisted_id
+
+        return result
