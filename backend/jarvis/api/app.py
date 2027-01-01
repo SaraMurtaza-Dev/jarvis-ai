@@ -1,0 +1,344 @@
+"""Local-first FastAPI application factory and Phase 3 health/audit/retention routes (M9).
+
+Phase 3 scope:
+- Loopback-only Host header enforcement (`400 INVALID_HOST` on non-loopback).
+- Constant-time local API token authentication (`401 UNAUTHORIZED`) on all routes
+  except minimal `GET /api/v1/health`.
+- Uniform redacted `ApiErrorResponse` for all non-2xx outcomes (`422 VALIDATION_ERROR`
+  for all Pydantic body/path/query validation errors; zero raw input values or secrets).
+- Read-only audit querying (`sessions`, `runs`, `audit-events`), explicit deletion
+  (`runs`, `sessions`), and retention purge (`POST /api/v1/retention/purge`).
+- Phase 4 live task intake, approval submission, and emergency-stop routes are not
+  wired yet.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from jarvis.api.auth import (
+    LocalApiAuthConfig,
+    extract_presented_token,
+    is_loopback_host,
+    verify_api_token,
+)
+from jarvis.api.schemas import (
+    ApiErrorResponse,
+    AuditEventListResponse,
+    DeleteResponse,
+    HealthResponse,
+    RunListResponse,
+)
+from jarvis.config import JarvisSettings, load_settings
+from jarvis.orchestrator.models import LoopStage, TaskRunStatus
+from jarvis.safety.redaction import SensitiveDataRedactor
+from jarvis.storage.base import AuditStore, StorageError, StorageSecurityError
+from jarvis.storage.models import (
+    PurgeResult,
+    StoredSessionRecord,
+    StoredTaskRunDetail,
+)
+from jarvis.storage.sqlite import MAX_QUERY_LIMIT
+
+
+class ApiHttpError(Exception):
+    """Structured HTTP error serialized as `ApiErrorResponse`."""
+
+    def __init__(
+        self,
+        *,
+        status_code: int,
+        error_code: str,
+        message: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.message = message
+        self.detail = detail
+
+
+def _error_response(
+    *,
+    status_code: int,
+    error_code: str,
+    message: str,
+    redactor: SensitiveDataRedactor,
+    detail: dict[str, Any] | None = None,
+) -> JSONResponse:
+    scrubbed_msg = redactor.redact_text(message)
+    scrubbed_detail = redactor.redact_mapping(detail) if detail is not None else None
+    payload = ApiErrorResponse(
+        error_code=error_code,
+        message=scrubbed_msg,
+        detail=scrubbed_detail,
+    )
+    return JSONResponse(status_code=status_code, content=payload.model_dump(mode="json"))
+
+
+def create_app(
+    *,
+    settings: JarvisSettings | None = None,
+    audit_store: AuditStore | None = None,
+    redactor: SensitiveDataRedactor | None = None,
+    api_token: str | None = None,
+    allow_test_host: bool = False,
+) -> FastAPI:
+    """Create the local-first JARVIS FastAPI application (Milestone 9 Phase 3)."""
+    resolved_settings = settings or load_settings(env_file=None)
+    if audit_store is not None and not isinstance(audit_store, AuditStore):
+        raise TypeError("audit_store must implement the AuditStore protocol.")
+
+    auth_config = LocalApiAuthConfig.resolve(
+        settings=resolved_settings,
+        api_token=api_token,
+        allow_test_host=allow_test_host,
+    )
+    resolved_redactor = redactor or SensitiveDataRedactor.from_settings(
+        resolved_settings,
+        extra_secrets=(auth_config.token,),
+    )
+    # Always register the resolved API token so it can never leak in error responses.
+    resolved_redactor.register_secret(auth_config.token)
+
+    app = FastAPI(
+        title="JARVIS AI Local Control Plane",
+        version="0.6.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.settings = resolved_settings
+    app.state.audit_store = audit_store
+    app.state.redactor = resolved_redactor
+    app.state.auth_config = auth_config
+
+    @app.middleware("http")
+    async def _enforce_loopback_host(request: Request, call_next: Any) -> Any:
+        host_header = request.headers.get("host")
+        if not is_loopback_host(host_header, allow_test_host=auth_config.allow_test_host):
+            return _error_response(
+                status_code=400,
+                error_code="INVALID_HOST",
+                message="Non-loopback Host header rejected.",
+                redactor=resolved_redactor,
+            )
+        return await call_next(request)
+
+    @app.exception_handler(ApiHttpError)
+    async def _handle_api_http_error(_request: Request, exc: ApiHttpError) -> JSONResponse:
+        return _error_response(
+            status_code=exc.status_code,
+            error_code=exc.error_code,
+            message=exc.message,
+            redactor=resolved_redactor,
+            detail=exc.detail,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        # Expose only field locations and error types — never raw input values or secrets.
+        fields = [
+            {
+                "loc": [str(part) for part in err.get("loc", ())],
+                "type": str(err.get("type", "validation_error")),
+            }
+            for err in exc.errors()
+        ]
+        return _error_response(
+            status_code=422,
+            error_code="VALIDATION_ERROR",
+            message="Request parameters failed schema validation.",
+            redactor=resolved_redactor,
+            detail={"fields": fields},
+        )
+
+    @app.exception_handler(StorageSecurityError)
+    async def _handle_storage_security_error(
+        _request: Request, exc: StorageSecurityError
+    ) -> JSONResponse:
+        return _error_response(
+            status_code=409,
+            error_code="SESSION_IDENTITY_CONFLICT",
+            message=f"Storage security constraint failed: {exc}",
+            redactor=resolved_redactor,
+        )
+
+    @app.exception_handler(StorageError)
+    async def _handle_storage_error(_request: Request, exc: StorageError) -> JSONResponse:
+        return _error_response(
+            status_code=500,
+            error_code="INTERNAL_ERROR",
+            message=f"Local audit storage error ({type(exc).__name__}): {exc}",
+            redactor=resolved_redactor,
+        )
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
+        return _error_response(
+            status_code=500,
+            error_code="INTERNAL_ERROR",
+            message=f"Internal server error ({type(exc).__name__}): {exc}",
+            redactor=resolved_redactor,
+        )
+
+    def _require_token(
+        x_jarvis_token: Annotated[str | None, Header(alias="X-Jarvis-Token")] = None,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    ) -> None:
+        presented = extract_presented_token(x_jarvis_token, authorization)
+        if not verify_api_token(presented, auth_config.token):
+            raise ApiHttpError(
+                status_code=401,
+                error_code="UNAUTHORIZED",
+                message="Missing or invalid local API token.",
+            )
+
+    def _require_audit_store() -> AuditStore:
+        store: AuditStore | None = app.state.audit_store
+        if store is None:
+            raise ApiHttpError(
+                status_code=503,
+                error_code="AUDIT_STORE_UNAVAILABLE",
+                message="Local SQLite audit store is not configured.",
+            )
+        return store
+
+    @app.get("/api/v1/health", response_model=HealthResponse)
+    def get_health() -> HealthResponse:
+        return HealthResponse()
+
+    @app.get(
+        "/api/v1/sessions/{session_id}",
+        response_model=StoredSessionRecord,
+        dependencies=[Depends(_require_token)],
+    )
+    def get_session(
+        session_id: str,
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+    ) -> StoredSessionRecord:
+        record = store.get_session(session_id)
+        if record is None:
+            raise ApiHttpError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message=f"Session '{session_id}' not found.",
+            )
+        return record
+
+    @app.get(
+        "/api/v1/runs",
+        response_model=RunListResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def list_runs(
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+        session_id: str | None = None,
+        task_id: str | None = None,
+        terminal_status: TaskRunStatus | None = None,
+        limit: Annotated[int, Query(ge=1, le=MAX_QUERY_LIMIT)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> RunListResponse:
+        items = store.list_runs(
+            session_id=session_id,
+            task_id=task_id,
+            terminal_status=terminal_status,
+            limit=limit,
+            offset=offset,
+        )
+        return RunListResponse(items=items, count=len(items), limit=limit, offset=offset)
+
+    @app.get(
+        "/api/v1/runs/{run_id}",
+        response_model=StoredTaskRunDetail,
+        dependencies=[Depends(_require_token)],
+    )
+    def get_run(
+        run_id: str,
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+    ) -> StoredTaskRunDetail:
+        detail = store.get_run(run_id)
+        if detail is None:
+            raise ApiHttpError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message=f"Task run '{run_id}' not found.",
+            )
+        return detail
+
+    @app.get(
+        "/api/v1/audit-events",
+        response_model=AuditEventListResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def list_audit_events(
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+        run_id: str | None = None,
+        session_id: str | None = None,
+        task_id: str | None = None,
+        stage: LoopStage | None = None,
+        limit: Annotated[int, Query(ge=1, le=MAX_QUERY_LIMIT)] = 100,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> AuditEventListResponse:
+        items = store.list_audit_events(
+            run_id=run_id,
+            session_id=session_id,
+            task_id=task_id,
+            stage=stage,
+            limit=limit,
+            offset=offset,
+        )
+        return AuditEventListResponse(items=items, count=len(items), limit=limit, offset=offset)
+
+    @app.delete(
+        "/api/v1/runs/{run_id}",
+        response_model=DeleteResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def delete_run(
+        run_id: str,
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+    ) -> DeleteResponse:
+        deleted = store.delete_run(run_id)
+        if not deleted:
+            raise ApiHttpError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message=f"Task run '{run_id}' not found.",
+            )
+        return DeleteResponse(resource_type="run", resource_id=run_id, deleted=True)
+
+    @app.delete(
+        "/api/v1/sessions/{session_id}",
+        response_model=DeleteResponse,
+        dependencies=[Depends(_require_token)],
+    )
+    def delete_session(
+        session_id: str,
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+    ) -> DeleteResponse:
+        deleted = store.delete_session(session_id)
+        if not deleted:
+            raise ApiHttpError(
+                status_code=404,
+                error_code="NOT_FOUND",
+                message=f"Session '{session_id}' not found.",
+            )
+        return DeleteResponse(resource_type="session", resource_id=session_id, deleted=True)
+
+    @app.post(
+        "/api/v1/retention/purge",
+        response_model=PurgeResult,
+        dependencies=[Depends(_require_token)],
+    )
+    def purge_retention(
+        store: Annotated[AuditStore, Depends(_require_audit_store)],
+    ) -> PurgeResult:
+        return store.purge_expired_records()
+
+    return app

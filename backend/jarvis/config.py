@@ -55,6 +55,10 @@ class JarvisSettings(BaseSettings):
     jarvis_screenshot_dir: Path = Path("data/screenshots")
     jarvis_screenshot_retention_seconds: int = Field(default=300, ge=0, le=86400)
 
+    jarvis_api_host: str = "127.0.0.1"
+    jarvis_api_port: int = Field(default=8765, ge=1024, le=65535)
+    jarvis_api_token: SecretStr | None = None
+
     @field_validator("jarvis_log_level", mode="before")
     @classmethod
     def _normalize_log_level(cls, value: Any) -> Any:
@@ -69,7 +73,7 @@ class JarvisSettings(BaseSettings):
             return value.strip().lower()
         return value
 
-    @field_validator("gemini_api_key", mode="before")
+    @field_validator("gemini_api_key", "jarvis_api_token", mode="before")
     @classmethod
     def _empty_key_to_none(cls, value: Any) -> Any:
         if value is None:
@@ -77,6 +81,16 @@ class JarvisSettings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("jarvis_api_host")
+    @classmethod
+    def _validate_loopback_api_host(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(
+                "jarvis_api_host must be a loopback address ('127.0.0.1', 'localhost', or '::1')."
+            )
+        return cleaned
 
     @field_validator("jarvis_gemini_model")
     @classmethod
@@ -115,6 +129,12 @@ class JarvisSettings(BaseSettings):
             self.gemini_api_key.get_secret_value().strip()
         )
 
+    def has_api_token(self) -> bool:
+        """Return True when a non-empty local API token is configured."""
+        return self.jarvis_api_token is not None and bool(
+            self.jarvis_api_token.get_secret_value().strip()
+        )
+
     def redacted_summary(self) -> dict[str, Any]:
         """Return a log-safe dictionary representation with secrets masked."""
         return {
@@ -133,6 +153,9 @@ class JarvisSettings(BaseSettings):
             "jarvis_audit_retention_days": self.jarvis_audit_retention_days,
             "jarvis_screenshot_dir": str(self.jarvis_screenshot_dir),
             "jarvis_screenshot_retention_seconds": self.jarvis_screenshot_retention_seconds,
+            "jarvis_api_host": self.jarvis_api_host,
+            "jarvis_api_port": self.jarvis_api_port,
+            "jarvis_api_token": "[REDACTED]" if self.has_api_token() else None,
         }
 
 
