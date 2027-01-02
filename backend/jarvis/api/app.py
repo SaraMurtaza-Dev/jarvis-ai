@@ -12,8 +12,8 @@ Phase 3 scope:
   wired yet.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -58,6 +58,7 @@ from jarvis.storage.models import (
 )
 from jarvis.storage.sqlite import MAX_QUERY_LIMIT
 from jarvis.voice.base import VoiceProviderError, VoiceStateError
+from jarvis.voice.gemini_live import _build_gemini_live_voice_manager
 from jarvis.voice.models import (
     VoiceConsentStatus,
     VoiceReasonCode,
@@ -110,6 +111,7 @@ def create_app(
     audit_store: AuditStore | None = None,
     task_manager: LocalTaskManager | None = None,
     voice_manager: VoiceSessionManager | None = None,
+    voice_session_factory: Callable[[str, Any], AbstractAsyncContextManager[Any]] | None = None,
     redactor: SensitiveDataRedactor | None = None,
     api_token: str | None = None,
     allow_test_host: bool = False,
@@ -135,6 +137,14 @@ def create_app(
     # Always register the resolved API token so it can never leak in error responses.
     resolved_redactor.register_secret(auth_config.token)
 
+    resolved_voice_manager = voice_manager
+    if resolved_voice_manager is None and resolved_settings.jarvis_voice_live_enabled:
+        resolved_voice_manager = _build_gemini_live_voice_manager(
+            settings=resolved_settings,
+            redactor=resolved_redactor,
+            session_factory=voice_session_factory,
+        )
+
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
@@ -158,7 +168,7 @@ def create_app(
     app.state.settings = resolved_settings
     app.state.audit_store = audit_store
     app.state.task_manager = task_manager
-    app.state.voice_manager = voice_manager
+    app.state.voice_manager = resolved_voice_manager
     app.state.redactor = resolved_redactor
     app.state.auth_config = auth_config
 
@@ -516,6 +526,18 @@ def create_app(
                 status_code=504,
                 error_code="VOICE_TIMEOUT",
                 message=result.metadata.error_message or "Voice turn timed out.",
+            )
+        if code == VoiceReasonCode.ACTIVE_SESSION_CONFLICT:
+            raise ApiHttpError(
+                status_code=409,
+                error_code="ACTIVE_VOICE_SESSION_CONFLICT",
+                message=result.metadata.error_message or "Another voice turn is already active.",
+            )
+        if code == VoiceReasonCode.INVALID_STATE_TRANSITION:
+            raise ApiHttpError(
+                status_code=409,
+                error_code="INVALID_STATE_TRANSITION",
+                message=result.metadata.error_message or "Invalid voice session state transition.",
             )
         if code == VoiceReasonCode.PROVIDER_UNAVAILABLE:
             raise ApiHttpError(

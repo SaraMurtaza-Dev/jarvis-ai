@@ -38,6 +38,8 @@ from jarvis.voice.base import (
     VoiceProviderError,
     VoiceSessionProvider,
     VoiceStateError,
+    VoiceTimeoutError,
+    VoiceUnavailableError,
 )
 from jarvis.voice.consent import ConsentedVoiceProvider
 from jarvis.voice.models import (
@@ -927,6 +929,21 @@ class VoiceSessionManager:
                         self._state = VoiceSessionState.STOPPED
                     status = VoiceTurnStatus.EMERGENCY_STOPPED
                     code = VoiceReasonCode.EMERGENCY_STOP
+                elif isinstance(err, VoiceTimeoutError):
+                    with self._state_lock:
+                        self._transition_locked(VoiceSessionState.ERROR)
+                    status = VoiceTurnStatus.TIMED_OUT
+                    code = err.reason_code
+                elif isinstance(err, VoiceUnavailableError):
+                    with self._state_lock:
+                        self._transition_locked(VoiceSessionState.ERROR)
+                    status = VoiceTurnStatus.FAILED
+                    code = err.reason_code
+                elif isinstance(err, VoiceStateError):
+                    with self._state_lock:
+                        self._transition_locked(VoiceSessionState.ERROR)
+                    status = VoiceTurnStatus.FAILED
+                    code = err.reason_code
                 else:
                     with self._state_lock:
                         self._transition_locked(VoiceSessionState.ERROR)

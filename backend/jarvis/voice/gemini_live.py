@@ -36,6 +36,8 @@ from google.genai import types
 from pydantic import ValidationError
 
 from jarvis.config import JarvisSettings
+from jarvis.safety.consent import ConsentManager
+from jarvis.safety.emergency import EmergencyStopController
 from jarvis.safety.redaction import SensitiveDataRedactor
 from jarvis.voice.base import (
     VoiceError,
@@ -52,7 +54,7 @@ from jarvis.voice.models import (
     VoiceTurnResult,
     VoiceTurnStatus,
 )
-from jarvis.voice.session import MAX_SESSION_TIMEOUT_SECONDS
+from jarvis.voice.session import MAX_SESSION_TIMEOUT_SECONDS, VoiceSessionManager
 
 T = TypeVar("T")
 
@@ -727,3 +729,54 @@ class GeminiLiveVoiceProvider:
 
         assert detached_error is not None
         raise detached_error
+
+
+def _build_gemini_live_voice_manager(
+    *,
+    settings: JarvisSettings,
+    redactor: SensitiveDataRedactor | None = None,
+    emergency_stop: EmergencyStopController | None = None,
+    consent_manager: ConsentManager | None = None,
+    quota_tracker: VoiceQuotaTracker | None = None,
+    session_factory: Callable[
+        [str, types.LiveConnectConfig], AbstractAsyncContextManager[Any]
+    ]
+    | None = None,
+    clock: Callable[[], datetime] = _utc_now,
+    monotonic_clock: Callable[[], float] = time.monotonic,
+    cleanup_timeout_seconds: float = DEFAULT_CLEANUP_TIMEOUT_SECONDS,
+    watch_poll_seconds: float = DEFAULT_WATCH_POLL_SECONDS,
+) -> VoiceSessionManager:
+    """Internal fail-closed factory wiring `GeminiLiveVoiceProvider` into `VoiceSessionManager`."""
+    if not settings.jarvis_voice_live_enabled:
+        raise VoiceUnavailableError(
+            "Gemini Live voice provider is disabled (JARVIS_VOICE_LIVE_ENABLED=false).",
+            reason_code=VoiceReasonCode.PROVIDER_UNAVAILABLE,
+        )
+    if session_factory is None and not settings.has_gemini_api_key():
+        raise VoiceUnavailableError(
+            "GEMINI_API_KEY is required when JARVIS_VOICE_LIVE_ENABLED=true.",
+            reason_code=VoiceReasonCode.PROVIDER_UNAVAILABLE,
+        )
+
+    resolved_redactor = redactor or SensitiveDataRedactor.from_settings(settings)
+    resolved_stop = emergency_stop or EmergencyStopController(clock=clock)
+    resolved_consent = consent_manager or ConsentManager(resolved_stop, clock=clock)
+    provider = GeminiLiveVoiceProvider(
+        settings=settings,
+        redactor=resolved_redactor,
+        quota_tracker=quota_tracker,
+        session_factory=session_factory,
+        clock=clock,
+        monotonic_clock=monotonic_clock,
+        cleanup_timeout_seconds=cleanup_timeout_seconds,
+        watch_poll_seconds=watch_poll_seconds,
+    )
+    return VoiceSessionManager(
+        provider=provider,
+        consent_manager=resolved_consent,
+        emergency_stop=resolved_stop,
+        redactor=resolved_redactor,
+        clock=clock,
+        monotonic_clock=monotonic_clock,
+    )
