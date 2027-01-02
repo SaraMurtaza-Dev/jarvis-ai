@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import {
+  MAX_BFF_REQUEST_BODY_BYTES,
   buildUpstreamHeaders,
   checkAllowedBffRoute,
   isLoopbackHostHeader,
@@ -15,6 +16,97 @@ function jsonError(status: number, errorCode: string, message: string): NextResp
     { error_code: errorCode, message, detail: null },
     { status, headers: { "Cache-Control": "no-store" } }
   );
+}
+
+type BoundedBodyReadResult =
+  | { readonly ok: true; readonly body: string }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly errorCode: string;
+      readonly message: string;
+    };
+
+async function readBoundedRequestBody(
+  request: NextRequest,
+  maxBytes: number
+): Promise<BoundedBodyReadResult> {
+  const contentLengthHeader = request.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declaredLength = Number(contentLengthHeader);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      return {
+        ok: false,
+        status: 413,
+        errorCode: "PAYLOAD_TOO_LARGE",
+        message: `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
+      };
+    }
+  }
+
+  if (!request.body) {
+    return { ok: true, body: "" };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          try {
+            await reader.cancel("Request body exceeds maximum allowed size.");
+          } catch {
+            // Best-effort cancellation on oversized stream.
+          }
+          return {
+            ok: false,
+            status: 413,
+            errorCode: "PAYLOAD_TOO_LARGE",
+            message: `Request body exceeds maximum allowed size (${maxBytes} bytes).`,
+          };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    try {
+      await reader.cancel("Failed to read request body stream.");
+    } catch {
+      // Ignore secondary cancel error.
+    }
+    return {
+      ok: false,
+      status: 400,
+      errorCode: "INVALID_REQUEST_BODY",
+      message: "Failed to read request body stream.",
+    };
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader lock may already be released after cancel.
+    }
+  }
+
+  if (totalBytes === 0) {
+    return { ok: true, body: "" };
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, body: new TextDecoder().decode(merged) };
 }
 
 async function handleProxy(
@@ -66,9 +158,12 @@ async function handleProxy(
     cache: "no-store",
   };
   if (request.method === "POST") {
-    const rawBody = await request.text();
-    if (rawBody) {
-      init.body = rawBody;
+    const bodyResult = await readBoundedRequestBody(request, MAX_BFF_REQUEST_BODY_BYTES);
+    if (!bodyResult.ok) {
+      return jsonError(bodyResult.status, bodyResult.errorCode, bodyResult.message);
+    }
+    if (bodyResult.body) {
+      init.body = bodyResult.body;
     }
   }
 

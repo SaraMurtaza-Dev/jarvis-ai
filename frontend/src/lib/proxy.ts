@@ -3,6 +3,9 @@
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const DEFAULT_BACKEND_URL = "http://127.0.0.1:8765";
 
+/** Max POST body bytes accepted by the BFF proxy (2.6M base64 PCM + JSON envelope). */
+export const MAX_BFF_REQUEST_BODY_BYTES = 2_700_000;
+
 export interface RouteAllowlistResult {
   readonly allowed: boolean;
   readonly statusCode: 200 | 404 | 405;
@@ -82,7 +85,7 @@ export function isSameOriginMutation(
   }
 }
 
-/** Allowlist only the exact 13 Milestone 9 FastAPI endpoints and their HTTP methods. */
+/** Allowlist only the frozen Milestone 9 (13) and Milestone 11 voice (5) FastAPI endpoints. */
 export function checkAllowedBffRoute(
   method: string,
   rawSegments: readonly string[]
@@ -119,6 +122,14 @@ export function checkAllowedBffRoute(
   } else if (len === 1 && s0 === "audit-events") {
     allowedMethods = ["GET"];
   } else if (len === 2 && s0 === "retention" && s1 === "purge") {
+    allowedMethods = ["POST"];
+  } else if (len === 2 && s0 === "voice" && s1 === "status") {
+    allowedMethods = ["GET"];
+  } else if (
+    len === 2 &&
+    s0 === "voice" &&
+    (s1 === "consent" || s1 === "turns" || s1 === "stop" || s1 === "reset")
+  ) {
     allowedMethods = ["POST"];
   }
 

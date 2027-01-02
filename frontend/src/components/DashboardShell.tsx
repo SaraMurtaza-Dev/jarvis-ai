@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { EmergencyStopModal } from "@/components/EmergencyStopModal";
 import {
@@ -13,6 +13,12 @@ import {
 import { usePolling } from "@/lib/hooks";
 import { readActiveTaskRef } from "@/lib/session-ref";
 import type { VoiceSessionSnapshot } from "@/lib/types";
+import {
+  abortActiveLocalRecording,
+  getLocalVoiceRecordingState,
+  subscribeLocalVoiceRecordingState,
+  type LocalVoiceRecordingState,
+} from "@/lib/voice-recording-state";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview" },
@@ -27,8 +33,22 @@ function resolveVoiceBadge(
   status: string,
   data: VoiceSessionSnapshot | null,
   errorCode: string | null,
-  isOffline: boolean
+  isOffline: boolean,
+  localRecording: LocalVoiceRecordingState
 ): { label: string; toneClass: string; dotClass: string } {
+  if (localRecording.isRecordingLocal) {
+    const mins = Math.floor(localRecording.elapsedSeconds / 60);
+    const secs = String(localRecording.elapsedSeconds % 60).padStart(2, "0");
+    const label =
+      localRecording.maxSeconds > 0
+        ? `Mic Live (Local) · ${mins}:${secs}`
+        : "Mic Live (Local)";
+    return {
+      label,
+      toneClass: "border-red-500/80 bg-red-950/80 text-red-100",
+      dotClass: "bg-red-400 animate-pulse",
+    };
+  }
   if (isOffline || status === "offline") {
     return {
       label: "Voice Offline",
@@ -95,6 +115,14 @@ function resolveVoiceBadge(
 export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [stopOpen, setStopOpen] = useState(false);
+  const [localRecording, setLocalRecording] = useState<LocalVoiceRecordingState>(
+    () => getLocalVoiceRecordingState()
+  );
+
+  useEffect(() => {
+    setLocalRecording(getLocalVoiceRecordingState());
+    return subscribeLocalVoiceRecordingState(setLocalRecording);
+  }, []);
 
   const fetchHealth = useCallback((signal: AbortSignal) => getHealth(signal), []);
   const fetchPending = useCallback(
@@ -116,7 +144,8 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     voice.status,
     voice.data,
     voice.error?.errorCode ?? null,
-    voice.error?.isOffline ?? false
+    voice.error?.isOffline ?? false,
+    localRecording
   );
 
   const activeSessionId =
@@ -198,7 +227,10 @@ export function DashboardShell({ children }: { children: ReactNode }) {
             <button
               type="button"
               data-testid="global-emergency-stop-btn"
-              onClick={() => setStopOpen(true)}
+              onClick={() => {
+                abortActiveLocalRecording();
+                setStopOpen(true);
+              }}
               className="inline-flex items-center rounded-full border border-rose-500/80 bg-rose-600/90 px-3 py-1 font-semibold text-white hover:bg-rose-500"
             >
               Emergency Stop
@@ -239,6 +271,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         initialSessionId={activeSessionId}
         onClose={() => setStopOpen(false)}
         onStopped={() => {
+          abortActiveLocalRecording();
           pending.refresh();
           health.refresh();
           voice.refresh();

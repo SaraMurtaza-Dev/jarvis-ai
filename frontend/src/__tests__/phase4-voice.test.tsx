@@ -1,11 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import NewTaskPage from "@/app/tasks/new/page";
 import VoiceDashboardPage from "@/app/voice/page";
 import { DashboardShell } from "@/components/DashboardShell";
+import * as audioCapture from "@/lib/audio-capture";
 import type { VoiceSessionSnapshot } from "@/lib/types";
 import { consumeVoiceDraftRef, writeVoiceDraftRef } from "@/lib/voice-draft-ref";
+import { resetLocalVoiceRecordingState } from "@/lib/voice-recording-state";
 
 const mockPush = vi.fn();
 
@@ -18,6 +20,8 @@ afterEach(() => {
   cleanup();
   mockPush.mockReset();
   window.sessionStorage.clear();
+  resetLocalVoiceRecordingState();
+  delete process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED;
   vi.restoreAllMocks();
 });
 
@@ -578,4 +582,714 @@ describe("M11 Sub-phase 4B Voice Dashboard & Non-Authoritative Draft Handoff", (
     expect(screen.getByTestId("toggle-local-mic-consent")).toBeDisabled();
     expect(screen.getByTestId("toggle-send-audio-consent")).toBeDisabled();
   });
+
+  it("keeps Mocked PTT as default and gates Browser Microphone PTT with Pending Confirmation (zero auto-upload)", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    let capturedOnLimitReached: ((clip: audioCapture.CapturedAudioClip) => void) | undefined;
+    const stopSpy = vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "stop");
+    const abortSpy = vi.spyOn(
+      audioCapture.BrowserAudioRecorder.prototype,
+      "abortAndDispose"
+    );
+    const startSpy = vi
+      .spyOn(audioCapture.BrowserAudioRecorder.prototype, "start")
+      .mockImplementation(async function (this: audioCapture.BrowserAudioRecorder, opts) {
+        capturedOnLimitReached = opts.onLimitReached;
+        Object.defineProperty(this, "isRecording", {
+          configurable: true,
+          get: () => true,
+        });
+        opts.onTick?.(1);
+      });
+
+    stopSpy.mockImplementation((byLimit = false) => ({
+      pcmBytes: new Uint8Array(3200).fill(1),
+      sampleRateHz: 16000,
+      channels: 1,
+      sampleWidthBytes: 2,
+      durationSeconds: 0.1,
+      stoppedByLimit: Boolean(byLimit),
+    }));
+
+    const turnPosts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/jarvis/health")) {
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            real_input_actions_enabled: false,
+            autonomy_default: 1,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/approvals/pending")) {
+        return new Response(JSON.stringify({ items: [], count: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/jarvis/voice/status")) {
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: true,
+                send_audio_to_gemini: true,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/voice/turns") && init?.method === "POST") {
+        turnPosts.push(String(init.body));
+        return new Response(
+          JSON.stringify({
+            metadata: {
+              turn_id: "turn-browser-1",
+              session_id: "sess-ui-voice-1",
+              task_id: "task-voice-1",
+              status: "completed",
+              reason_code: "turn_completed",
+              provider_name: "gemini-live",
+              model_name: "gemini-2.5-flash-native-audio-preview-12-2025",
+              audio_bytes_sent: 3200,
+              audio_bytes_received: 0,
+              duration_ms: 100.0,
+              latency_ms: 2.0,
+              draft_created: true,
+              error_message: null,
+              started_at: "2027-01-01T18:00:00.000000+00:00",
+              finished_at: "2027-01-01T18:00:01.000000+00:00",
+            },
+            redacted_user_transcript: "Verify Notes safely",
+            redacted_assistant_reply: "Draft ready.",
+            task_draft: {
+              draft_id: "draft-browser-1",
+              session_id: "sess-ui-voice-1",
+              task_id: "task-voice-1",
+              redacted_task_description: "Verify Notes safely",
+              suggested_app: "Notes",
+              requires_human_review: true,
+              created_at: "2027-01-01T18:00:01.000000+00:00",
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const view = render(
+      <DashboardShell>
+        <VoiceDashboardPage />
+      </DashboardShell>
+    );
+
+    // Flag enabled -> still defaults to Mocked PTT, zero getUserMedia/start calls on mount
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("submit-mock-voice-turn-btn")).toBeInTheDocument();
+    expect(startSpy).not.toHaveBeenCalled();
+
+    // Explicitly switch to Browser Microphone PTT
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+    expect(screen.getByTestId("start-browser-recording-btn")).not.toBeDisabled();
+
+    // Start recording -> immediate pulsing Mic Live (Local) in both page & DashboardShell
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("voice-status-badge")).toHaveTextContent(/Mic Live \(Local\)/i);
+
+    // Manual Stop Recording -> enters Pending Confirmation with ZERO automatic uploads
+    fireEvent.click(screen.getByTestId("stop-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-pending-clip-card")).toBeInTheDocument()
+    );
+    expect(turnPosts).toHaveLength(0);
+
+    // Explicit Send Recorded Clip -> uploads once and clears Pending Confirmation
+    fireEvent.click(screen.getByTestId("send-recorded-clip-btn"));
+    await waitFor(() => expect(turnPosts).toHaveLength(1));
+    expect(screen.queryByTestId("voice-pending-clip-card")).not.toBeInTheDocument();
+    expect(screen.getByTestId("voice-task-draft-card")).toBeInTheDocument();
+
+    // Timeout limit reached -> enters Pending Confirmation with ZERO automatic upload
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    const timeoutPcm = new Uint8Array(3200).fill(7);
+    act(() => {
+      capturedOnLimitReached?.({
+        pcmBytes: timeoutPcm,
+        sampleRateHz: 16000,
+        channels: 1,
+        sampleWidthBytes: 2,
+        durationSeconds: 10,
+        stoppedByLimit: true,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-pending-clip-card")).toHaveTextContent(
+        /Recording limit reached/i
+      )
+    );
+    expect(turnPosts).toHaveLength(1); // Still 1 — zero auto-upload on timeout!
+
+    // Discard Clip zeroes pending PCM buffer without uploading
+    fireEvent.click(screen.getByTestId("discard-recorded-clip-btn"));
+    expect(screen.queryByTestId("voice-pending-clip-card")).not.toBeInTheDocument();
+    expect(timeoutPcm.every((b) => b === 0)).toBe(true);
+    expect(turnPosts).toHaveLength(1);
+
+    // Unmount while actively recording calls abortAndDispose()
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    view.unmount();
+    expect(abortSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears recording state and global Mic Live indicator on zero-sample automatic timeout", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    let capturedOnLimitReached: ((clip: audioCapture.CapturedAudioClip | null) => void) | undefined;
+    vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "start").mockImplementation(
+      async function (this: audioCapture.BrowserAudioRecorder, opts) {
+        capturedOnLimitReached = opts.onLimitReached;
+        Object.defineProperty(this, "isRecording", { configurable: true, get: () => true });
+      }
+    );
+
+    const turnPosts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/jarvis/health")) {
+        return new Response(
+          JSON.stringify({ status: "ok", real_input_actions_enabled: false, autonomy_default: 1 }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/approvals/pending")) {
+        return new Response(JSON.stringify({ items: [], count: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/jarvis/voice/status")) {
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: true,
+                send_audio_to_gemini: true,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/voice/turns") && init?.method === "POST") {
+        turnPosts.push(String(init.body));
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <DashboardShell>
+        <VoiceDashboardPage />
+      </DashboardShell>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("voice-status-badge")).toHaveTextContent(/Mic Live \(Local\)/i);
+
+    act(() => {
+      capturedOnLimitReached?.(null);
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId("voice-status-badge")).not.toHaveTextContent(/Mic Live \(Local\)/i);
+    expect(screen.queryByTestId("voice-pending-clip-card")).not.toBeInTheDocument();
+    expect(screen.getByTestId("voice-capture-error")).toHaveTextContent(/no audio samples/i);
+    expect(turnPosts).toHaveLength(0);
+  });
+
+  it("aborts in-flight clip upload and prevents stale draft display when cloud consent is revoked mid-upload", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "start").mockImplementation(
+      async function (this: audioCapture.BrowserAudioRecorder) {
+        Object.defineProperty(this, "isRecording", { configurable: true, get: () => true });
+      }
+    );
+    vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "stop").mockImplementation(
+      function (this: audioCapture.BrowserAudioRecorder) {
+        Object.defineProperty(this, "isRecording", { configurable: true, get: () => false });
+        return {
+          pcmBytes: new Uint8Array(3200).fill(3),
+          sampleRateHz: 16000,
+          channels: 1,
+          sampleWidthBytes: 2,
+          durationSeconds: 0.1,
+          stoppedByLimit: false,
+        };
+      }
+    );
+
+    let cloudGranted = true;
+    let uploadSignal: AbortSignal | undefined;
+    let resolveUpload!: (res: Response) => void;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/jarvis/voice/status")) {
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: true,
+                send_audio_to_gemini: cloudGranted,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/voice/turns") && init?.method === "POST") {
+        uploadSignal = init.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveUpload = resolve;
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<VoiceDashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("stop-browser-recording-btn")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByTestId("stop-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("send-recorded-clip-btn")).toBeInTheDocument()
+    );
+
+    // Start upload
+    fireEvent.click(screen.getByTestId("send-recorded-clip-btn"));
+    await waitFor(() => expect(uploadSignal).toBeDefined());
+    expect(uploadSignal!.aborted).toBe(false);
+
+    // Simulate polled cloud consent revocation mid-upload
+    cloudGranted = false;
+
+    await waitFor(() => expect(uploadSignal!.aborted).toBe(true), { timeout: 4500 });
+
+    // Even if a stale response resolves late, draft/turn output must NOT appear
+    await act(async () => {
+      resolveUpload(
+        new Response(
+          JSON.stringify({
+            metadata: {
+              turn_id: "turn-stale",
+              session_id: "sess-ui-voice-1",
+              task_id: "task-voice-1",
+              status: "completed",
+              reason_code: "turn_completed",
+              provider_name: "gemini-live",
+              model_name: "gemini-2.5-flash-native-audio-preview-12-2025",
+              audio_bytes_sent: 3200,
+              audio_bytes_received: 0,
+              duration_ms: 100,
+              latency_ms: 1,
+              draft_created: true,
+              error_message: null,
+              started_at: "2027-01-01T18:00:00.000000+00:00",
+              finished_at: "2027-01-01T18:00:01.000000+00:00",
+            },
+            redacted_user_transcript: "Stale transcript",
+            redacted_assistant_reply: "Stale reply",
+            task_draft: {
+              draft_id: "draft-stale",
+              session_id: "sess-ui-voice-1",
+              task_id: "task-voice-1",
+              redacted_task_description: "Stale draft",
+              suggested_app: "Notes",
+              requires_human_review: true,
+              created_at: "2027-01-01T18:00:01.000000+00:00",
+            },
+          }),
+          { status: 200 }
+        )
+      );
+    });
+    expect(screen.queryByTestId("voice-task-draft-card")).not.toBeInTheDocument();
+  }, 10000);
+
+  it("aborts active recording and pending permission immediately on global Emergency Stop even when backend fails", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    const lateTrackStop = vi.fn();
+    let resolveMedia!: (stream: MediaStream) => void;
+    let firstCall = true;
+
+    const getUserMedia = vi.fn(() => {
+      if (firstCall) {
+        firstCall = false;
+        return Promise.resolve({
+          getTracks: () => [{ stop: vi.fn() }],
+        } as unknown as MediaStream);
+      }
+      return new Promise<MediaStream>((resolve) => {
+        resolveMedia = resolve;
+      });
+    });
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { mediaDevices: { getUserMedia } },
+    });
+    class FakeAudioContext {
+      sampleRate = 16000;
+      state = "running";
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+      close = vi.fn().mockResolvedValue(undefined);
+    }
+    class FakeAudioWorkletNode {
+      port = { onmessage: null };
+      disconnect = vi.fn();
+    }
+    Object.defineProperty(window, "AudioContext", { configurable: true, value: FakeAudioContext });
+    Object.defineProperty(window, "AudioWorkletNode", {
+      configurable: true,
+      value: FakeAudioWorkletNode,
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-estop");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/jarvis/health")) {
+        return new Response(
+          JSON.stringify({ status: "ok", real_input_actions_enabled: false, autonomy_default: 1 }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/api/jarvis/approvals/pending")) {
+        return new Response(JSON.stringify({ items: [], count: 0 }), { status: 200 });
+      }
+      if (url.includes("/api/jarvis/voice/status")) {
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: true,
+                send_audio_to_gemini: true,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      if (url.includes("/emergency-stop")) {
+        return new Response(
+          JSON.stringify({ error_code: "BACKEND_UNREACHABLE", message: "Offline", detail: null }),
+          { status: 502 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(
+      <DashboardShell>
+        <VoiceDashboardPage />
+      </DashboardShell>
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+
+    // 1) Active recording aborted immediately on clicking global Emergency Stop (before any backend HTTP)
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByTestId("global-emergency-stop-btn"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument()
+    );
+    expect(screen.getByTestId("voice-status-badge")).not.toHaveTextContent(/Mic Live \(Local\)/i);
+
+    // Close modal without backend success
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+
+    // 2) Pending getUserMedia() aborted immediately on clicking global Emergency Stop
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByTestId("global-emergency-stop-btn"));
+
+    await act(async () => {
+      resolveMedia({
+        getTracks: () => [{ stop: lateTrackStop }],
+      } as unknown as MediaStream);
+    });
+    expect(lateTrackStop).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument();
+  });
+
+  it("aborts active recording and zeroes pending clip on backend offline transition", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    const pendingPcm = new Uint8Array(3200).fill(9);
+    const abortSpy = vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "abortAndDispose");
+    vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "start").mockImplementation(
+      async function (this: audioCapture.BrowserAudioRecorder) {
+        Object.defineProperty(this, "isRecording", { configurable: true, get: () => true });
+      }
+    );
+    vi.spyOn(audioCapture.BrowserAudioRecorder.prototype, "stop").mockImplementation(
+      function (this: audioCapture.BrowserAudioRecorder) {
+        Object.defineProperty(this, "isRecording", { configurable: true, get: () => false });
+        return {
+          pcmBytes: pendingPcm,
+          sampleRateHz: 16000,
+          channels: 1,
+          sampleWidthBytes: 2,
+          durationSeconds: 0.1,
+          stoppedByLimit: false,
+        };
+      }
+    );
+
+    let offline = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/jarvis/voice/status")) {
+        if (offline) {
+          return new Response(
+            JSON.stringify({
+              error_code: "BACKEND_UNREACHABLE",
+              message: "Offline",
+              detail: null,
+            }),
+            { status: 502 }
+          );
+        }
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: true,
+                send_audio_to_gemini: true,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    render(<VoiceDashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+
+    // Record and enter Pending Confirmation
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("stop-browser-recording-btn")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByTestId("stop-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-pending-clip-card")).toBeInTheDocument()
+    );
+
+    // Transition to offline on next poll -> pending clip zeroed and discarded
+    offline = true;
+    await waitFor(
+      () => expect(screen.queryByTestId("voice-pending-clip-card")).not.toBeInTheDocument(),
+      { timeout: 4500 }
+    );
+    expect(pendingPcm.every((b) => b === 0)).toBe(true);
+
+    // Also verify offline transition aborts an active browser recording
+    offline = false;
+    await waitFor(
+      () => expect(screen.getByTestId("start-browser-recording-btn")).not.toBeDisabled(),
+      { timeout: 4500 }
+    );
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-recording-live-banner")).toBeInTheDocument()
+    );
+    offline = true;
+    await waitFor(
+      () => expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument(),
+      { timeout: 4500 }
+    );
+    expect(abortSpy).toHaveBeenCalledTimes(1);
+  }, 15000);
+
+  it("releases late-arriving tracks on visibilitychange, unmount, and consent revocation while permission is pending", async () => {
+    process.env.NEXT_PUBLIC_JARVIS_BROWSER_MIC_ENABLED = "true";
+
+    let resolveMedia!: (stream: MediaStream) => void;
+    const getUserMedia = vi.fn(
+      () =>
+        new Promise<MediaStream>((resolve) => {
+          resolveMedia = resolve;
+        })
+    );
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { mediaDevices: { getUserMedia } },
+    });
+    class FakeAudioContext {
+      sampleRate = 16000;
+      state = "running";
+      audioWorklet = { addModule: vi.fn().mockResolvedValue(undefined) };
+      createMediaStreamSource = vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() }));
+      close = vi.fn().mockResolvedValue(undefined);
+    }
+    class FakeAudioWorkletNode {
+      port = { onmessage: null };
+      disconnect = vi.fn();
+    }
+    Object.defineProperty(window, "AudioContext", { configurable: true, value: FakeAudioContext });
+    Object.defineProperty(window, "AudioWorkletNode", {
+      configurable: true,
+      value: FakeAudioWorkletNode,
+    });
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:mock-race");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    let localMicGranted = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/jarvis/voice/status")) {
+        return new Response(
+          JSON.stringify(
+            makeVoiceSnapshot({
+              state: "armed",
+              consent: {
+                session_id: "sess-ui-voice-1",
+                task_id: "task-voice-1",
+                local_microphone_capture: localMicGranted,
+                send_audio_to_gemini: true,
+                emergency_stop_active: false,
+                updated_at: "2027-01-01T18:00:00.000000+00:00",
+              },
+            })
+          ),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    // Case A: visibilitychange (tab hidden) while getUserMedia is pending
+    const viewA = render(<VoiceDashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
+
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+
+    const trackStopA = vi.fn();
+    await act(async () => {
+      resolveMedia({ getTracks: () => [{ stop: trackStopA }] } as unknown as MediaStream);
+    });
+    expect(trackStopA).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument();
+
+    // Case B: polled consent revocation while getUserMedia is pending
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(2));
+
+    localMicGranted = false;
+    // Trigger status re-fetch via task_id input? Wait: input is disabled while busyAction="mic_start",
+    // so re-render or wait? Instead trigger a fresh mount for Case C, and here test unmount while pending:
+    const trackStopB = vi.fn();
+    viewA.unmount();
+    await act(async () => {
+      resolveMedia({ getTracks: () => [{ stop: trackStopB }] } as unknown as MediaStream);
+    });
+    expect(trackStopB).toHaveBeenCalledTimes(1);
+
+    // Case C: polled consent revocation during pending getUserMedia (using fake-timer poll or manual status transition)
+    localMicGranted = true;
+    const viewC = render(<VoiceDashboardPage />);
+    await waitFor(() =>
+      expect(screen.getByTestId("voice-capture-mode-selector")).toBeInTheDocument()
+    );
+    fireEvent.click(screen.getByLabelText(/Browser Microphone PTT/i));
+    fireEvent.click(screen.getByTestId("start-browser-recording-btn"));
+    await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(3));
+
+    // Poll interval is 3000ms; switch localMicGranted=false and wait for next poll to trigger revocation effect
+    localMicGranted = false;
+    await waitFor(
+      () => expect(screen.getByTestId("toggle-local-mic-consent")).toHaveTextContent(/Grant Local Mic/i),
+      { timeout: 4500 }
+    );
+    const trackStopC = vi.fn();
+    await act(async () => {
+      resolveMedia({ getTracks: () => [{ stop: trackStopC }] } as unknown as MediaStream);
+    });
+    expect(trackStopC).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("voice-recording-live-banner")).not.toBeInTheDocument();
+    viewC.unmount();
+  }, 10000);
 });

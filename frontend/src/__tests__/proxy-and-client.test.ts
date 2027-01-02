@@ -1,7 +1,10 @@
+import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { POST as proxyPost } from "@/app/api/jarvis/[...path]/route";
 import { JarvisApiError, getHealth, listRuns } from "@/lib/api-client";
 import {
+  MAX_BFF_REQUEST_BODY_BYTES,
   buildUpstreamHeaders,
   checkAllowedBffRoute,
   isLoopbackHostHeader,
@@ -63,6 +66,26 @@ describe("BFF proxy security helpers", () => {
     expect(checkAllowedBffRoute("DELETE", ["runs", "run-1"]).allowed).toBe(true);
     expect(checkAllowedBffRoute("GET", ["audit-events"]).allowed).toBe(true);
     expect(checkAllowedBffRoute("POST", ["retention", "purge"]).allowed).toBe(true);
+
+    // Allowlist the 5 frozen Milestone 11 voice endpoints and exact HTTP methods
+    expect(checkAllowedBffRoute("GET", ["voice", "status"]).allowed).toBe(true);
+    expect(checkAllowedBffRoute("POST", ["voice", "status"])).toMatchObject({
+      allowed: false,
+      statusCode: 405,
+    });
+    expect(checkAllowedBffRoute("POST", ["voice", "consent"]).allowed).toBe(true);
+    expect(checkAllowedBffRoute("POST", ["voice", "turns"]).allowed).toBe(true);
+    expect(checkAllowedBffRoute("POST", ["voice", "stop"]).allowed).toBe(true);
+    expect(checkAllowedBffRoute("POST", ["voice", "reset"]).allowed).toBe(true);
+    expect(checkAllowedBffRoute("GET", ["voice", "turns"])).toMatchObject({
+      allowed: false,
+      statusCode: 405,
+    });
+    expect(checkAllowedBffRoute("POST", ["voice", "unknown"])).toMatchObject({
+      allowed: false,
+      statusCode: 404,
+    });
+    expect(MAX_BFF_REQUEST_BODY_BYTES).toBe(2_700_000);
 
     // Reject unknown routes & path traversal
     expect(checkAllowedBffRoute("GET", ["admin", "secrets"])).toMatchObject({
@@ -165,5 +188,110 @@ describe("Typed API client contract handling", () => {
       expect((err as JarvisApiError).isOffline).toBe(true);
       expect((err as JarvisApiError).errorCode).toBe("BACKEND_UNREACHABLE");
     }
+  });
+});
+
+describe("BFF proxy streaming body limit enforcement (413 PAYLOAD_TOO_LARGE)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function makeChunkedRequest(
+    chunks: Uint8Array[],
+    headers: Record<string, string>,
+    onCancel?: () => void,
+    onPull?: (index: number) => void
+  ): NextRequest {
+    let idx = 0;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (idx >= chunks.length) {
+            controller.close();
+            return;
+          }
+          onPull?.(idx);
+          controller.enqueue(chunks[idx]);
+          idx += 1;
+        },
+        cancel() {
+          onCancel?.();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+
+    const req = {
+      method: "POST",
+      headers: new Headers({
+        host: "127.0.0.1:3000",
+        origin: "http://127.0.0.1:3000",
+        "content-type": "application/json",
+        ...headers,
+      }),
+      nextUrl: new URL("http://127.0.0.1:3000/api/jarvis/voice/turns"),
+      body: stream,
+    } as unknown as NextRequest;
+    return req;
+  }
+
+  it("rejects valid oversized Content-Length with 413 without reading the stream", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const pulled = vi.fn();
+    const req = makeChunkedRequest(
+      [new Uint8Array(100)],
+      { "content-length": String(MAX_BFF_REQUEST_BODY_BYTES + 1) },
+      undefined,
+      pulled
+    );
+
+    const resp = await proxyPost(req, {
+      params: Promise.resolve({ path: ["voice", "turns"] }),
+    });
+    expect(resp.status).toBe(413);
+    const body = await resp.json();
+    expect(body.error_code).toBe("PAYLOAD_TOO_LARGE");
+    expect(pulled).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects missing Content-Length oversized stream with 413 and cancels reader", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const onCancel = vi.fn();
+    const chunk = new Uint8Array(1_000_000).fill(65);
+    const req = makeChunkedRequest([chunk, chunk, chunk, chunk], {}, onCancel);
+
+    const resp = await proxyPost(req, {
+      params: Promise.resolve({ path: ["voice", "turns"] }),
+    });
+    expect(resp.status).toBe(413);
+    const body = await resp.json();
+    expect(body.error_code).toBe("PAYLOAD_TOO_LARGE");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects understated Content-Length multi-chunk stream as soon as byte limit is exceeded", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const onCancel = vi.fn();
+    const pulledIndices: number[] = [];
+    const chunk = new Uint8Array(1_000_000).fill(66);
+    // 5 chunks of 1MB each; limit is 2.7MB so chunk #3 (index 2) pushes total to 3MB -> must stop & cancel before chunk #4/#5
+    const req = makeChunkedRequest(
+      [chunk, chunk, chunk, chunk, chunk],
+      { "content-length": "100" },
+      onCancel,
+      (i) => pulledIndices.push(i)
+    );
+
+    const resp = await proxyPost(req, {
+      params: Promise.resolve({ path: ["voice", "turns"] }),
+    });
+    expect(resp.status).toBe(413);
+    const body = await resp.json();
+    expect(body.error_code).toBe("PAYLOAD_TOO_LARGE");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(pulledIndices).not.toContain(4);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
