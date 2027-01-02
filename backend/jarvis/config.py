@@ -59,6 +59,19 @@ class JarvisSettings(BaseSettings):
     jarvis_api_port: int = Field(default=8765, ge=1024, le=65535)
     jarvis_api_token: SecretStr | None = None
 
+    jarvis_voice_live_enabled: bool = False
+    jarvis_voice_live_model: str = Field(
+        default="gemini-2.5-flash-native-audio-preview-12-2025",
+        min_length=1,
+    )
+    jarvis_voice_max_turns_per_session: int = Field(default=20, ge=1, le=100)
+    jarvis_voice_max_audio_bytes_per_session: int = Field(
+        default=10_000_000,
+        ge=65_536,
+        le=50_000_000,
+    )
+    jarvis_voice_connect_timeout_seconds: int = Field(default=10, ge=1, le=30)
+
     @field_validator("jarvis_log_level", mode="before")
     @classmethod
     def _normalize_log_level(cls, value: Any) -> Any:
@@ -92,12 +105,12 @@ class JarvisSettings(BaseSettings):
             )
         return cleaned
 
-    @field_validator("jarvis_gemini_model")
+    @field_validator("jarvis_gemini_model", "jarvis_voice_live_model")
     @classmethod
     def _validate_model_name(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
-            raise ValueError("jarvis_gemini_model must not be blank.")
+            raise ValueError("Model name must not be blank.")
         return cleaned
 
     @field_validator("jarvis_allowed_apps", mode="before")
@@ -156,6 +169,11 @@ class JarvisSettings(BaseSettings):
             "jarvis_api_host": self.jarvis_api_host,
             "jarvis_api_port": self.jarvis_api_port,
             "jarvis_api_token": "[REDACTED]" if self.has_api_token() else None,
+            "jarvis_voice_live_enabled": self.jarvis_voice_live_enabled,
+            "jarvis_voice_live_model": self.jarvis_voice_live_model,
+            "jarvis_voice_max_turns_per_session": self.jarvis_voice_max_turns_per_session,
+            "jarvis_voice_max_audio_bytes_per_session": self.jarvis_voice_max_audio_bytes_per_session,
+            "jarvis_voice_connect_timeout_seconds": self.jarvis_voice_connect_timeout_seconds,
         }
 
 

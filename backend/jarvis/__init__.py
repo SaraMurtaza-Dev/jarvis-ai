@@ -171,9 +171,11 @@ from jarvis.voice import (
     AudioChunk,
     AudioFormatSpec,
     ConsentedVoiceProvider,
+    GeminiLiveVoiceProvider,
     VoiceConsentStatus,
     VoiceError,
     VoiceProviderError,
+    VoiceQuotaTracker,
     VoiceReasonCode,
     VoiceSessionManager,
     VoiceSessionProvider,
@@ -188,6 +190,7 @@ from jarvis.voice import (
     VoiceTurnStatus,
     VoiceUnavailableError,
     get_outstanding_voice_workers,
+    parse_voice_task_draft,
 )
 
 __version__ = "0.5.0"
@@ -249,6 +252,7 @@ __all__ = [
     "EmergencyStopResponse",
     "ExecutionLimiter",
     "ExecutionLoopOrchestrator",
+    "GeminiLiveVoiceProvider",
     "GeminiModelProvider",
     "HealthResponse",
     "HttpApprovalGate",
@@ -332,6 +336,7 @@ __all__ = [
     "VoiceConsentUpdateRequest",
     "VoiceError",
     "VoiceProviderError",
+    "VoiceQuotaTracker",
     "VoiceReasonCode",
     "VoiceSessionManager",
     "VoiceSessionProvider",
@@ -355,4 +360,5 @@ __all__ = [
     "get_outstanding_voice_workers",
     "get_session_approval_ledger",
     "load_settings",
+    "parse_voice_task_draft",
 ]
